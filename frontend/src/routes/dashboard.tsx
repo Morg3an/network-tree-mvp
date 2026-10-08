@@ -7,7 +7,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
-import { useCurrentMember } from "@/hooks/use-member";
+import { useCurrentMember, useMyIdentitySignals } from "@/hooks/use-member";
 
 export const Route = createFileRoute("/dashboard")({
   beforeLoad: () => requireAuth(),
@@ -34,18 +34,34 @@ export const Route = createFileRoute("/dashboard")({
 
 function Overview() {
   const { data: member, isLoading, error } = useCurrentMember();
+  const { data: signals } = useMyIdentitySignals();
 
   const status = (member?.status ?? "").toLowerCase();
   const label = status ? status.charAt(0).toUpperCase() + status.slice(1) : "—";
   const isAdmin = member?.metadata?.role === "admin";
 
+  // "Verified" is now evidence-based (audit §4.3): the member has proven
+  // email ownership AND has a mapped ERPNext contact — not just status text.
+  const has = (s: string) => signals?.some((sig) => sig.signal === s) ?? false;
+  const verified = has("email_verified") && has("erpnext_contact_mapped");
+
   return (
     <div className="max-w-4xl space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-        {status === "active" && (
+        {status === "active" && verified && (
           <Badge className="gap-1 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 border-emerald-500/20">
             <BadgeCheck className="h-3.5 w-3.5" /> Active Member · Verified
+          </Badge>
+        )}
+        {status === "active" && !verified && (
+          <Badge className="gap-1 bg-sky-500/10 text-sky-500 hover:bg-sky-500/20 border-sky-500/20">
+            <BadgeCheck className="h-3.5 w-3.5" /> Active Member
+          </Badge>
+        )}
+        {status === "pending" && (
+          <Badge className="gap-1 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 border-amber-500/20">
+            <ShieldAlert className="h-3.5 w-3.5" /> Pending Activation
           </Badge>
         )}
         {isAdmin && (

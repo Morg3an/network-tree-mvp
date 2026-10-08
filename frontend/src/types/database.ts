@@ -27,6 +27,18 @@ export interface Member {
   updated_at: string;
 }
 
+export type IdentitySignalType =
+  "email_verified" | "erpnext_contact_mapped" | "member_activated";
+
+export interface IdentitySignal {
+  id: string;
+  member_id: string;
+  signal: IdentitySignalType | string;
+  source: "auth" | "app" | "admin" | "webhook" | string;
+  signal_metadata: Json;
+  created_at: string;
+}
+
 export type ValueEventStatus =
   "pending_confirmation" | "confirmed" | "rejected";
 
@@ -216,6 +228,33 @@ export type Database = {
           },
         ];
       };
+      identity_signal: {
+        Row: {
+          created_at: string;
+          id: string;
+          member_id: string;
+          signal: string;
+          signal_metadata: Json;
+          source: string;
+        };
+        Insert: {
+          created_at?: string;
+          id?: string;
+          member_id: string;
+          signal: string;
+          signal_metadata?: Json;
+          source?: string;
+        };
+        Update: {
+          created_at?: string;
+          id?: string;
+          member_id?: string;
+          signal?: string;
+          signal_metadata?: Json;
+          source?: string;
+        };
+        Relationships: [];
+      };
       joining_edge: {
         Row: {
           created_at: string;
@@ -390,6 +429,12 @@ export type Database = {
       confirm_value_event: {
         Args: {
           event_id: string;
+        };
+        Returns: Json;
+      };
+      activate_member: {
+        Args: {
+          p_member_id: string;
         };
         Returns: Json;
       };

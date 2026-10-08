@@ -8,6 +8,7 @@ import {
   Network,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
+import { Users } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -24,9 +25,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ThemeToggle } from "./ThemeToggle";
 import { useAuth } from "@/hooks/use-auth";
+import { useCurrentMember } from "@/hooks/use-member";
 import { supabase } from "@/lib/supabase";
 
-const items = [
+const baseItems = [
   { title: "Overview", url: "/dashboard", icon: LayoutDashboard },
   { title: "Value Events", url: "/value-events", icon: Coins },
   { title: "Invitations", url: "/invitations", icon: UserPlus },
@@ -41,6 +43,14 @@ export function AppShell({
   children: ReactNode;
 }) {
   const { user, loading } = useAuth();
+  const { data: member } = useCurrentMember();
+  const isAdmin = member?.metadata?.role === "admin";
+  const items = isAdmin
+    ? [
+        ...baseItems,
+        { title: "Members", url: "/members", icon: Users } as const,
+      ]
+    : baseItems;
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const href = useRouterState({ select: (s) => s.location.href });

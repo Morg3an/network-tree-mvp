@@ -28,6 +28,22 @@ export async function requireAuth(): Promise<void> {
 }
 
 /**
+ * Admin-only guard: requires a session, an active member record, and the
+ * admin role (via the is_admin() SECURITY DEFINER RPC). Non-admins land on
+ * the dashboard — never expose admin panel existence to unauthorized users.
+ */
+export async function requireAdmin(): Promise<void> {
+  if (typeof window === "undefined") return;
+
+  await requireAuth();
+
+  const { data, error } = await supabase.rpc("is_admin");
+  if (error || !data) {
+    throw redirect({ to: "/dashboard", replace: true });
+  }
+}
+
+/**
  * Guard for the dual sign-off page: requires a session AND an active member
  * record. Suspended/revoked/pending members are sent to /settings where their
  * account status is surfaced instead of the approval UI.

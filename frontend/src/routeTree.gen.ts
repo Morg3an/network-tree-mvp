@@ -15,6 +15,7 @@ import { Route as ConfirmEventRouteImport } from './routes/confirm-event'
 import { Route as DashboardRouteImport } from './routes/dashboard'
 import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as JoinRouteImport } from './routes/join'
+import { Route as MembersRouteImport } from './routes/members'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ValueEventsRouteImport } from './routes/value-events'
 
@@ -48,6 +49,11 @@ const JoinRoute = JoinRouteImport.update({
   path: '/join',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MembersRoute = MembersRouteImport.update({
+  id: '/members',
+  path: '/members',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -66,6 +72,7 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof DashboardRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
+  '/members': typeof MembersRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -76,6 +83,7 @@ export interface FileRoutesByTo {
   '/dashboard': typeof DashboardRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
+  '/members': typeof MembersRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -87,6 +95,7 @@ export interface FileRoutesById {
   '/dashboard': typeof DashboardRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
+  '/members': typeof MembersRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -99,6 +108,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/invitations'
     | '/join'
+    | '/members'
     | '/settings'
     | '/value-events'
   fileRoutesByTo: FileRoutesByTo
@@ -109,6 +119,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/invitations'
     | '/join'
+    | '/members'
     | '/settings'
     | '/value-events'
   id:
@@ -119,6 +130,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/invitations'
     | '/join'
+    | '/members'
     | '/settings'
     | '/value-events'
   fileRoutesById: FileRoutesById
@@ -130,6 +142,7 @@ export interface RootRouteChildren {
   DashboardRoute: typeof DashboardRoute
   InvitationsRoute: typeof InvitationsRoute
   JoinRoute: typeof JoinRoute
+  MembersRoute: typeof MembersRoute
   SettingsRoute: typeof SettingsRoute
   ValueEventsRoute: typeof ValueEventsRoute
 }
@@ -178,6 +191,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof JoinRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/members': {
+      id: '/members'
+      path: '/members'
+      fullPath: '/members'
+      preLoaderRoute: typeof MembersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -202,6 +222,7 @@ const rootRouteChildren: RootRouteChildren = {
   DashboardRoute: DashboardRoute,
   InvitationsRoute: InvitationsRoute,
   JoinRoute: JoinRoute,
+  MembersRoute: MembersRoute,
   SettingsRoute: SettingsRoute,
   ValueEventsRoute: ValueEventsRoute,
 }
