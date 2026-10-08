@@ -260,5 +260,22 @@ BEGIN
     END IF;
 
     RAISE NOTICE 'Dual sign-off admin test accounts and test value events seeded successfully.';
+
+    -- --------------------------------------------------------------------------
+    -- 5. Identity signals for the seeded dev accounts (basis for the dashboard's
+    --    "Verified" badge; see migration 20261008000000).
+    -- --------------------------------------------------------------------------
+    INSERT INTO public.identity_signal (member_id, signal, source, signal_metadata)
+    SELECT m.id, 'email_verified', 'auth', '{"note":"seeded dev account"}'::jsonb
+    FROM public.member m
+    WHERE m.metadata->>'email' IN ('admin1@networktree.io', 'admin2@networktree.io', 'partner@networktree.io')
+    ON CONFLICT (member_id, signal) DO NOTHING;
+
+    INSERT INTO public.identity_signal (member_id, signal, source, signal_metadata)
+    SELECT m.id, 'erpnext_contact_mapped', 'webhook', '{"contact_id":"CONT-SEED-01"}'::jsonb
+    FROM public.member m
+    WHERE m.metadata->>'email' = 'partner@networktree.io'
+      AND m.metadata->>'erpnext_contact_id' IS NOT NULL
+    ON CONFLICT (member_id, signal) DO NOTHING;
 END;
 $$;
