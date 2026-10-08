@@ -1,0 +1,98 @@
+# ------------------------------------------------------------------------------
+# 1. Environment & Secret Files
+# ------------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.env
+supabase/functions/.env
+supabase/functions/.env.*
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# ------------------------------------------------------------------------------
+# 2. Dependencies & Package Managers
+# ------------------------------------------------------------------------------
+node_modules/
+.pnp
+.pnp.js
+.yarn/cache
+.yarn/unplugged
+.yarn/build-state.yml
+.yarn/install-state.gz
+.pnpm-store
+
+# ------------------------------------------------------------------------------
+# 3. Build & Compilation Outputs
+# ------------------------------------------------------------------------------
+dist/
+build/
+.next/
+.output/
+.nitro/
+.tanstack-start/
+.vinxi/
+out/
+coverage/
+*.tsbuildinfo
+.turbo
+
+# Generated frontend caches & deploy state
+.tanstack/
+.wrangler/
+
+# ------------------------------------------------------------------------------
+# 4. Supabase Local Runtime & Temp State
+# ------------------------------------------------------------------------------
+supabase/.temp/
+supabase/.branches/
+.supabase/
+*.sqlite
+*.sqlite3
+
+# ------------------------------------------------------------------------------
+# 5. Deno & Runtime Caches
+# ------------------------------------------------------------------------------
+.deno/
+deno.lock
+.parcel-cache
+
+# ------------------------------------------------------------------------------
+# 6. Logs & Debug Artifacts
+# ------------------------------------------------------------------------------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ------------------------------------------------------------------------------
+# 7. OS & IDE System Artifacts
+# ------------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+
+# ------------------------------------------------------------------------------
+# 8. Documentation
+# Keep implementation docs (AUDIT.md, RUNBOOK.md, AGENTS.md, plan docs) out of
+# the repo; only README.md files are tracked.
+# ------------------------------------------------------------------------------
+*.md
+!README.md
