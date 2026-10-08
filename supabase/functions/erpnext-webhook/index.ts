@@ -71,6 +71,27 @@ function isDealWonOrConfirmed(
 }
 
 /**
+ * Appends the 'erpnext_contact_mapped' identity signal for a member (idempotent:
+ * one row per (member, signal); re-deliveries are no-ops). Fire-and-forget —
+ * a signal write failure must never block the ledger write itself.
+ */
+async function recordContactSignal(member: MemberRecord): Promise<void> {
+  try {
+    const { error } = await getAdminClient()
+      .from('identity_signal')
+      .upsert(
+        { member_id: member.id, signal: 'erpnext_contact_mapped', source: 'webhook' },
+        { onConflict: 'member_id,signal', ignoreDuplicates: true },
+      );
+    if (error) {
+      console.warn('identity_signal append failed (non-fatal):', error.message);
+    }
+  } catch (err) {
+    console.warn('identity_signal append failed (non-fatal):', err);
+  }
+}
+
+/**
  * Resolves the network member to credit for this event — STRICT mapping only.
  *
  * Accepted (in order):
@@ -109,7 +130,10 @@ async function resolveMember(
       .eq('id', candidateUuid.trim())
       .maybeSingle();
 
-    if (member) return member as MemberRecord;
+    if (member) {
+      await recordContactSignal(member as MemberRecord);
+      return member as MemberRecord;
+    }
   }
 
   // 2. Canonical ERPNext Contact ID mapping (parameterised .eq — no OR-string injection)
@@ -130,7 +154,10 @@ async function resolveMember(
       .limit(1)
       .maybeSingle();
 
-    if (member) return member as MemberRecord;
+    if (member) {
+      await recordContactSignal(member as MemberRecord);
+      return member as MemberRecord;
+    }
   }
 
   return null;
