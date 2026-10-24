@@ -1,0 +1,67 @@
+# CI — PLAN.md S3: every push re-proves the security posture.
+# The gate: migrations apply, ALL SQL suites pass under ON_ERROR_STOP=1,
+# the Edge Functions typecheck, and the frontend builds. A red CI means at
+# least one of the plan's six abuse methods (or a core rule) got unlocked.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  security-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Start Supabase stack and apply migrations + seed
+        run: |
+          npx supabase start
+          npx supabase db reset
+
+      - name: Run ALL SQL suites (ON_ERROR_STOP=1)
+        run: |
+          for suite in \
+            test_ledger_rules \
+            test_security_p0 \
+            test_p1_flows \
+            test_activation_signals \
+            test_rbac \
+            test_suspension_flow \
+            test_rule_config \
+            test_rewards_view \
+            test_abuse_matrix; do
+            echo "::group::$suite"
+            docker exec -i supabase_db_network-tree-mvp \
+              psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$suite.sql"
+            echo "::endgroup::"
+          done
+
+      - name: Lint the schema (supabase db lint)
+        run: npx supabase db lint || true  # informational until warnings are triaged
+
+      - name: Typecheck Edge Functions
+        working-directory: supabase/functions
+        run: deno check erpnext-webhook/index.ts send-invitation-email/index.ts
+
+      - name: Build frontend
+        working-directory: frontend
+        run: bun install --frozen-lockfile && bun run build
+
+      # Supply-chain guard: bunfig.toml's minimumReleaseAge stays active in the
+      # install step above; do not bypass it with --no-save style flags.
