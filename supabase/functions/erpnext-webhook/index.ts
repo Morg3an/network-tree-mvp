@@ -360,11 +360,37 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // --------------------------------------------------------------------------
     // 6. Extract & Validate Amount and Currency
     // --------------------------------------------------------------------------
-    const currency = String(
-      doc.currency || body.currency || 'KES',
-    )
-      .toUpperCase()
-      .trim();
+    // Currency priority: payload first, rule_config (currency_default) second.
+    // No hard-coded fallback string remains (F2/PLAN.md): when neither the
+    // payload nor the active rule provides a currency the recording FAILS —
+    // unconfigured systems fail explicitly, never silently in one currency.
+    const payloadCurrency = doc.currency || body.currency;
+    let resolvedCurrency: string;
+
+    if (
+      payloadCurrency !== undefined &&
+      payloadCurrency !== null &&
+      String(payloadCurrency).trim() !== ''
+    ) {
+      resolvedCurrency = String(payloadCurrency);
+    } else {
+      const { data: configuredCurrency } = await supabase
+        .rpc('active_currency')
+        .maybeSingle();
+
+      if (!configuredCurrency || typeof configuredCurrency !== 'string') {
+        return jsonResponse(
+          {
+            error:
+              'No currency in payload and no active currency_default rule. Configure rule_config or include currency in the payload.',
+          },
+          400,
+        );
+      }
+      resolvedCurrency = configuredCurrency;
+    }
+
+    const currency = resolvedCurrency.toUpperCase().trim();
 
     if (!/^[A-Z0-9]{3,10}$/.test(currency)) {
       return jsonResponse(
