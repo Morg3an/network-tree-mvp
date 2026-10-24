@@ -72,6 +72,7 @@ REVOKE INSERT, UPDATE ON
     public.joining_edge,
     public.backing,
     public.value_event,
+    public.value_event_approval,
     public.reward_share
 FROM anon, authenticated;
 
@@ -242,6 +243,14 @@ BEGIN
         RAISE EXCEPTION 'Concurrent update detected: the approver slot was filled during approval. No change made.'
             USING ERRCODE = 'serialization_failure';
     END IF;
+
+    -- Record into append-only value_event_approval ledger table
+    INSERT INTO public.value_event_approval (
+        value_event_id, approver_id, approval_slot, approval_type
+    ) VALUES (
+        event_id, v_caller_member_id, v_field,
+        CASE WHEN v_caller_is_admin THEN 'admin' ELSE 'designated' END
+    ) ON CONFLICT (value_event_id, approver_id) DO NOTHING;
 
     -- Reward shares are created in the SAME transaction as the final sign-off
     -- (audit High 7). Percentages come from rule_config; idempotent per event.

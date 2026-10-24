@@ -6,6 +6,17 @@
 -- Testing password for accounts: Password123!
 -- ==============================================================================
 
+CREATE TABLE IF NOT EXISTS public.value_event_approval (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    value_event_id UUID NOT NULL REFERENCES public.value_event(id) ON DELETE RESTRICT,
+    approver_id UUID NOT NULL REFERENCES public.member(id) ON DELETE RESTRICT,
+    approval_slot TEXT NOT NULL CHECK (approval_slot IN ('approver_1_id', 'approver_2_id')),
+    approval_type TEXT NOT NULL DEFAULT 'admin' CHECK (approval_type IN ('admin', 'designated')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_value_event_approver UNIQUE (value_event_id, approver_id),
+    CONSTRAINT uq_value_event_slot UNIQUE (value_event_id, approval_slot)
+);
+
 DO $$
 DECLARE
     v_instance_id UUID := '00000000-0000-0000-0000-000000000000'::uuid;
@@ -82,17 +93,24 @@ BEGIN
             id, auth_id, standing_score, status, metadata, created_at, updated_at
         ) VALUES (
             v_admin1_member_id, v_admin1_auth_id, 5000.0000, 'active',
-            '{"role": "admin", "full_name": "Admin Approver One", "email": "admin1@networktree.io"}'::jsonb,
+            '{"full_name": "Admin Approver One", "email": "admin1@networktree.io"}'::jsonb,
             now(), now()
         );
     ELSE
         UPDATE public.member
         SET standing_score = 5000.0000,
             status = 'active',
-            metadata = '{"role": "admin", "full_name": "Admin Approver One", "email": "admin1@networktree.io"}'::jsonb,
+            metadata = '{"full_name": "Admin Approver One", "email": "admin1@networktree.io"}'::jsonb,
             updated_at = now()
         WHERE auth_id = v_admin1_auth_id;
     END IF;
+
+    -- Admin role is enforced data (S1): seeded admins get explicit member_role rows.
+    INSERT INTO public.member_role (member_id, role, granted_by)
+    VALUES (v_admin1_member_id, 'admin', v_admin1_member_id)
+    ON CONFLICT (member_id) DO UPDATE
+        SET granted_at = public.member_role.granted_at -- keep first-grant time on re-seed
+        WHERE public.member_role.revoked_at IS NOT NULL;
 
     -- --------------------------------------------------------------------------
     -- 2. Insert or Update Admin 2 (auth.users & identities)
@@ -139,17 +157,23 @@ BEGIN
             id, auth_id, standing_score, status, metadata, created_at, updated_at
         ) VALUES (
             v_admin2_member_id, v_admin2_auth_id, 5000.0000, 'active',
-            '{"role": "admin", "full_name": "Admin Approver Two", "email": "admin2@networktree.io"}'::jsonb,
+            '{"full_name": "Admin Approver Two", "email": "admin2@networktree.io"}'::jsonb,
             now(), now()
         );
     ELSE
         UPDATE public.member
         SET standing_score = 5000.0000,
             status = 'active',
-            metadata = '{"role": "admin", "full_name": "Admin Approver Two", "email": "admin2@networktree.io"}'::jsonb,
+            metadata = '{"full_name": "Admin Approver Two", "email": "admin2@networktree.io"}'::jsonb,
             updated_at = now()
         WHERE auth_id = v_admin2_auth_id;
     END IF;
+
+    INSERT INTO public.member_role (member_id, role, granted_by)
+    VALUES (v_admin2_member_id, 'admin', v_admin2_member_id)
+    ON CONFLICT (member_id) DO UPDATE
+        SET granted_at = public.member_role.granted_at -- keep first-grant time on re-seed
+        WHERE public.member_role.revoked_at IS NOT NULL;
 
     -- --------------------------------------------------------------------------
     -- 3. Insert or Update Partner Member (Actor)
@@ -187,7 +211,7 @@ BEGIN
             id, auth_id, standing_score, status, metadata, created_at, updated_at
         ) VALUES (
             v_partner_member_id, v_partner_auth_id, 350.0000, 'active',
-            '{"role": "member", "full_name": "Partner Merchant", "email": "partner@networktree.io", "erpnext_contact_id": "CONT-SEED-01"}'::jsonb,
+            '{"full_name": "Partner Merchant", "email": "partner@networktree.io", "erpnext_contact_id": "CONT-SEED-01"}'::jsonb,
             now(), now()
         );
     END IF;
@@ -256,6 +280,15 @@ BEGIN
                 "erpnext_contact_id": "CONT-SEED-01"
             }'::jsonb,
             now() - interval '1 hour'
+        );
+    END IF;
+
+    -- Seed approval record for Event 2 (Admin 1 signed)
+    IF NOT EXISTS (SELECT 1 FROM public.value_event_approval WHERE value_event_id = v_event2_id AND approver_id = v_admin1_member_id) THEN
+        INSERT INTO public.value_event_approval (
+            value_event_id, approver_id, approval_slot, approval_type, created_at
+        ) VALUES (
+            v_event2_id, v_admin1_member_id, 'approver_1_id', 'admin', now() - interval '1 hour'
         );
     END IF;
 

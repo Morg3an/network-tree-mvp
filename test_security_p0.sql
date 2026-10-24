@@ -131,6 +131,12 @@ BEGIN
        OR has_table_privilege('authenticated', 'public.reward_share', 'UPDATE') THEN
         RAISE EXCEPTION 'FAIL [B3]: UPDATE grant survived on ledger tables';
     END IF;
+    IF has_table_privilege('anon', 'public.value_event_approval', 'INSERT')
+       OR has_table_privilege('authenticated', 'public.value_event_approval', 'INSERT')
+       OR has_table_privilege('authenticated', 'public.value_event_approval', 'UPDATE')
+       OR has_table_privilege('authenticated', 'public.value_event_approval', 'DELETE') THEN
+        RAISE EXCEPTION 'FAIL [B3b]: write grant survived on value_event_approval';
+    END IF;
     IF NOT has_table_privilege('authenticated', 'public.value_event', 'SELECT') THEN
         RAISE EXCEPTION 'FAIL [B4]: authenticated lost SELECT (RLS read path broken)';
     END IF;
@@ -201,8 +207,14 @@ BEGIN
         'E2: probe of random uuid is indistinguishable from unauthorized');
 
     -- E3: the event ACTOR cannot self-approve even when holding the admin role
-    UPDATE public.member SET metadata = metadata || '{"role": "admin"}'::jsonb
-    WHERE id = v_actor_mem;
+    -- (granted through member_role — the free-text metadata channel is dead post-S1)
+    INSERT INTO public.member_role (member_id, role, granted_by)
+    SELECT id, 'admin', id FROM public.member WHERE id = v_actor_mem
+    ON CONFLICT (member_id) DO UPDATE
+        SET granted_by = EXCLUDED.granted_by,
+            granted_at = now(),
+            revoked_by = NULL,
+            revoked_at = NULL;
     PERFORM set_config('request.jwt.claims',
         json_build_object('sub', v_actor_auth)::text, false);
     PERFORM set_config('request.jwt.claim.sub', v_actor_auth::text, false);
@@ -211,7 +223,9 @@ BEGIN
         'SELECT public.confirm_value_event(''' || v_event_pending || ''')',
         '23001',
         'E3: actor cannot approve own event even as admin');
-    UPDATE public.member SET metadata = metadata - 'role' WHERE id = v_actor_mem;
+    UPDATE public.member_role
+    SET revoked_by = granted_by, revoked_at = now()
+    WHERE member_id = v_actor_mem;
 
     -- E4: admin #1 signs → approver_1 filled, fully_confirmed false
     PERFORM set_config('request.jwt.claims',
@@ -242,6 +256,9 @@ BEGIN
     END IF;
     IF (SELECT status FROM public.value_event WHERE id = v_event_pending) IS DISTINCT FROM 'confirmed' THEN
         RAISE EXCEPTION 'FAIL [E6b]: status not confirmed after dual sign-off';
+    END IF;
+    IF (SELECT count(*) FROM public.value_event_approval WHERE value_event_id = v_event_pending) IS DISTINCT FROM 2 THEN
+        RAISE EXCEPTION 'FAIL [E6c]: value_event_approval did not record both sign-offs';
     END IF;
 
     -- E7: a pre-designated NON-admin approver is AUTHORIZED (their slot is
