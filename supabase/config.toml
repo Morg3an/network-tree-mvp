@@ -169,7 +169,11 @@ additional_redirect_urls = [
   "http://127.0.0.1:8080/**"
 ]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
-jwt_expiry = 3600
+# Network Tree: 900 s (user decision 2026-11-05). A signed-out access token stays
+# valid until expiry; the gateway verifies tokens offline (JWKS), so this bounds
+# that window. supabase-js refreshes automatically. Hosted projects: set the same
+# value in the dashboard (Authentication → Sessions / JWT expiry).
+jwt_expiry = 900
 # JWT issuer URL. If not set, defaults to auth.external_url.
 # jwt_issuer = ""
 # Path to JWT signing key. DO NOT commit your signing keys file to git.
@@ -225,7 +229,8 @@ web3 = 30
 
 [auth.email]
 # Allow/disallow new user signups via email to your project.
-enable_signup = true
+# CLI v3.1: `enabled` replaces the deprecated `enable_signup` (removed in v4).
+enabled = true
 # If enabled, a user will be required to confirm any email change on both the old, and new email
 # addresses. If disabled, only the new email is required to confirm.
 double_confirm_changes = true
@@ -263,7 +268,8 @@ otp_expiry = 3600
 
 [auth.sms]
 # Allow/disallow new user signups via SMS to your project.
-enable_signup = false
+# CLI v3.1: `enabled` replaces the deprecated `enable_signup` (removed in v4).
+enabled = false
 # If enabled, users need to confirm their phone number before signing in.
 enable_confirmations = false
 # Template for sending OTP to users
@@ -379,7 +385,8 @@ authorization_url_path = "/oauth/consent"
 allow_dynamic_registration = false
 
 [edge_runtime]
-enabled = true
+# Phase 6 (2026-11-13): no Edge Functions remain; the Node gateway (server/) replaced them.
+enabled = false
 # Supported request policies: `oneshot`, `per_worker`.
 # `per_worker` (default) — enables hot reload during local development.
 # `oneshot` — fallback mode if hot reload causes issues (e.g. in large repos or with symlinks).
@@ -391,9 +398,6 @@ deno_version = 2
 
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
-
-[functions.erpnext-webhook]
-verify_jwt = false
 
 [analytics]
 enabled = true

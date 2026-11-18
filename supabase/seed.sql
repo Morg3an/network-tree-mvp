@@ -292,6 +292,20 @@ BEGIN
         );
     END IF;
 
+    -- ------------------------------------------------------------------------------
+    -- 4b. Backing chain for the dev network (Admin 1 backs Admin 2, Admin 2 backs
+    --     Partner) so that webhook-emitted and proposed events produce real L1/L2
+    --     reward shares once dual sign-off completes.
+    --     Append-only: a member can only be backed once — conflicts are skipped.
+    -- ------------------------------------------------------------------------------
+    INSERT INTO public.backing (backer_id, backed_id)
+    VALUES (v_admin1_member_id, v_admin2_member_id)
+    ON CONFLICT (backed_id) DO NOTHING;
+
+    INSERT INTO public.backing (backer_id, backed_id)
+    VALUES (v_admin2_member_id, v_partner_member_id)
+    ON CONFLICT (backed_id) DO NOTHING;
+
     RAISE NOTICE 'Dual sign-off admin test accounts and test value events seeded successfully.';
 
     -- --------------------------------------------------------------------------
@@ -310,5 +324,24 @@ BEGIN
     WHERE m.metadata->>'email' = 'partner@networktree.io'
       AND m.metadata->>'erpnext_contact_id' IS NOT NULL
     ON CONFLICT (member_id, signal) DO NOTHING;
+END;
+$$;
+
+-- ------------------------------------------------------------------------------
+-- 6. Gateway login roles (migration 20261104000001): DEV-ONLY passwords.
+--    seed.sql never runs against hosted projects; there the passwords are set
+--    out-of-band (see server/README.md). Values match server/.env.example.
+-- ------------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'api_authenticator') THEN
+        ALTER ROLE api_authenticator PASSWORD 'local-dev-api-authenticator';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'webhook_ingest') THEN
+        ALTER ROLE webhook_ingest PASSWORD 'local-dev-webhook-ingest';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_worker') THEN
+        ALTER ROLE crm_worker PASSWORD 'local-dev-crm-worker';
+    END IF;
 END;
 $$;
