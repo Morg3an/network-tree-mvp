@@ -281,7 +281,41 @@ class MockQueryBuilder {
             decided_by: r.decided_by,
             decided_reason: r.decided_reason,
             metadata: r.metadata,
+            destination_method: r.destination_method,
+            destination_hint: r.destination_hint,
+            destination_version: r.destination_version,
+            gross_amount: r.gross_amount,
+            tax_rate: r.tax_rate,
+            tax_withheld: r.tax_withheld,
+            net_amount: r.net_amount,
+            approved_by: r.approved_by,
+            approved_at: r.approved_at,
+            payment_reference: r.payment_reference,
           }));
+        break;
+
+      // 20261118000000: own row or admin (RLS member_payout_profile_select).
+      case "member_payout_profile":
+        rows = mockStore.payoutProfiles
+          .filter(
+            (p) => mockStore.isAdmin(curAuthId) || p.member_id === curMemberId,
+          )
+          .map((p) => ({ ...p }));
+        break;
+
+      case "payout_destination":
+        rows = mockStore.payoutDestinations
+          .filter(
+            (d) => mockStore.isAdmin(curAuthId) || d.member_id === curMemberId,
+          )
+          .map((d) => ({ ...d }));
+        break;
+
+      // Admin only (RLS payout_tax_record_select_admin).
+      case "payout_tax_record":
+        rows = mockStore.isAdmin(curAuthId)
+          ? mockStore.payoutTaxRecords.map((t) => ({ ...t }))
+          : [];
         break;
 
       case "identity_signal":
@@ -593,8 +627,6 @@ export class MockSupabaseClient {
             data: mockStore.requestRedemption(
               Number(args?.["request_amount"]),
               args?.["currency_code"] as string | null | undefined,
-              args?.["payout_details"] as
-                Record<string, unknown> | null | undefined,
             ),
             error: null,
           };
@@ -605,6 +637,38 @@ export class MockSupabaseClient {
               args?.["p_request_id"] as string,
               args?.["p_status"] as "processing" | "paid" | "rejected",
               args?.["p_reason"] as string | undefined,
+              args?.["p_payment_reference"] as string | undefined,
+            ),
+            error: null,
+          };
+
+        case "set_payout_profile":
+          return {
+            data: mockStore.setPayoutProfile(
+              args?.["p_legal_name"] as string,
+              args?.["p_kra_pin"] as string,
+            ),
+            error: null,
+          };
+
+        case "set_payout_destination":
+          return {
+            data: mockStore.setPayoutDestination(
+              args?.["p_method"] as string,
+              args?.["p_phone"] as string | null | undefined,
+              args?.["p_bank_name"] as string | null | undefined,
+              args?.["p_account_number"] as string | null | undefined,
+              args?.["p_account_name"] as string | null | undefined,
+            ),
+            error: null,
+          };
+
+        case "verify_payout_profile":
+          return {
+            data: mockStore.verifyPayoutProfile(
+              args?.["p_member_id"] as string,
+              args?.["p_decision"] as string,
+              args?.["p_note"] as string | null | undefined,
             ),
             error: null,
           };

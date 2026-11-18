@@ -12,6 +12,12 @@ import {
   type RewardMaturityRule,
 } from "./reward-maturity";
 import { planRewardShares, type MemberStatus } from "./reward-split";
+import {
+  formatEat,
+  nairobiDayStart,
+  normalizeKePhone,
+  payoutDestinationHint,
+} from "./payout-format";
 
 export function safeUuid(): string {
   if (
@@ -121,8 +127,65 @@ export interface MockRedemptionRequest {
   decided_at: string | null;
   decided_by: string | null;
   decided_reason: string | null;
-  /** Payout details (MPESA number / bank details), mirroring the ledger. */
+  /** '{}' since 20261118000000; legacy rows carried the payout details here. */
   metadata: Record<string, unknown>;
+  // Payout snapshot (20261118000000): NULL only on legacy rows.
+  destination_method: "mpesa" | "bank" | null;
+  destination_hint: string | null;
+  destination_version: number | null;
+  gross_amount: number | null;
+  tax_rate: number | null;
+  tax_withheld: number | null;
+  net_amount: number | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  payment_reference: string | null;
+}
+
+/** member_payout_profile row (legal name + KRA PIN, verified by another admin). */
+export interface MockPayoutProfile {
+  member_id: string;
+  legal_name: string;
+  kra_pin: string;
+  kyc_status: "pending" | "verified" | "rejected";
+  kyc_decided_by: string | null;
+  kyc_decided_at: string | null;
+  kyc_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** payout_destination row: one saved destination per member. */
+export interface MockPayoutDestination {
+  member_id: string;
+  method: "mpesa" | "bank";
+  phone: string | null;
+  bank_name: string | null;
+  account_number: string | null;
+  account_name: string | null;
+  version: number;
+  changed_at: string;
+  created_at: string;
+}
+
+/** payout_tax_record row: one immutable row per paid request. */
+export interface MockPayoutTaxRecord {
+  request_id: string;
+  member_id: string;
+  legal_name: string;
+  kra_pin: string;
+  currency: string;
+  gross_amount: number;
+  tax_rate: number;
+  tax_withheld: number;
+  net_amount: number;
+  destination_method: "mpesa" | "bank";
+  destination_hint: string;
+  payment_reference: string;
+  approved_by: string;
+  approved_at: string;
+  paid_by: string;
+  paid_at: string;
 }
 
 /**
@@ -516,7 +579,45 @@ export const SEED_RULES: Record<string, unknown> = {
   score_decay: { decay_percent: 0.05, period_days: 30, vouch_grace_days: 14 },
   cash_redemption: { conversion_rate: 1.0, min_points: 500 },
   reward_maturity: DEFAULT_REWARD_MATURITY,
+  // Migrations seed payout_controls PAUSED; the demo (like seed.sql) unpauses it.
+  payout_controls: {
+    paused: false,
+    max_per_payout: 50000,
+    max_per_member_day: 100000,
+    max_global_day: 500000,
+    destination_freeze_hours: 72,
+  },
+  payout_tax: { withholding_rate: 0, threshold: 0 },
 };
+
+/** The Partner can redeem in the demo: verified profile, destination past its freeze. */
+export const SEED_PAYOUT_PROFILES: MockPayoutProfile[] = [
+  {
+    member_id: "b3333333-3333-4333-b333-333333333333",
+    legal_name: "Partner Demo Member",
+    kra_pin: "A000000001Z",
+    kyc_status: "verified",
+    kyc_decided_by: "b1111111-1111-4111-b111-111111111111",
+    kyc_decided_at: "2026-10-25T09:00:00.000Z",
+    kyc_note: null,
+    created_at: "2026-10-24T09:00:00.000Z",
+    updated_at: "2026-10-25T09:00:00.000Z",
+  },
+];
+
+export const SEED_PAYOUT_DESTINATIONS: MockPayoutDestination[] = [
+  {
+    member_id: "b3333333-3333-4333-b333-333333333333",
+    method: "mpesa",
+    phone: "254700000001",
+    bank_name: null,
+    account_number: null,
+    account_name: null,
+    version: 1,
+    changed_at: "2026-10-24T09:00:00.000Z",
+    created_at: "2026-10-24T09:00:00.000Z",
+  },
+];
 
 export interface MockGroup {
   id: string;
@@ -587,6 +688,13 @@ class MockDataStore {
   rewardShares: MockRewardShare[] = [...SEED_REWARD_SHARES];
   rules: Record<string, unknown> = { ...SEED_RULES };
   redemptions: MockRedemptionRequest[] = [];
+  payoutProfiles: MockPayoutProfile[] = SEED_PAYOUT_PROFILES.map((p) => ({
+    ...p,
+  }));
+  payoutDestinations: MockPayoutDestination[] = SEED_PAYOUT_DESTINATIONS.map(
+    (d) => ({ ...d }),
+  );
+  payoutTaxRecords: MockPayoutTaxRecord[] = [];
   invitations: MockInvitation[] = [];
   groups: MockGroup[] = [...SEED_GROUPS];
   groupMemberships: MockGroupMembership[] = [];
@@ -679,6 +787,9 @@ class MockDataStore {
     this.rewardShares = [...SEED_REWARD_SHARES];
     this.rules = { ...SEED_RULES };
     this.redemptions = [];
+    this.payoutProfiles = SEED_PAYOUT_PROFILES.map((p) => ({ ...p }));
+    this.payoutDestinations = SEED_PAYOUT_DESTINATIONS.map((d) => ({ ...d }));
+    this.payoutTaxRecords = [];
     this.invitations = [];
     this.groups = [...SEED_GROUPS];
     this.groupMemberships = [];
@@ -1342,42 +1453,343 @@ class MockDataStore {
       }));
   }
 
-  // RPC: request_redemption(request_amount, currency_code, payout_details)
-  requestRedemption(
-    requestAmount: number,
-    currencyCode?: string | null,
-    payoutDetails?: Record<string, unknown> | null,
+  /** Live RPCs resolve the caller as an ACTIVE member (auth_id → member). */
+  private activeCaller(callerAuthId?: string): MockUser {
+    const authId = callerAuthId ?? this.currentUser?.id;
+    const caller = this.users.find((u) => u.id === authId);
+    if (!caller) throw new Error("Authentication required");
+    if (this.memberStatus(caller.member_id) !== "active") {
+      throw new Error("No active member record found for this user");
+    }
+    return caller;
+  }
+
+  private payoutControls():
+    | {
+        paused: boolean;
+        max_per_payout: number;
+        max_per_member_day: number;
+        max_global_day: number;
+        destination_freeze_hours: number;
+      }
+    | undefined {
+    return this.rules["payout_controls"] as never;
+  }
+
+  private freezeEndsAt(dest: MockPayoutDestination): Date {
+    const hours = this.payoutControls()?.destination_freeze_hours ?? 72;
+    return new Date(new Date(dest.changed_at).getTime() + hours * 3600 * 1000);
+  }
+
+  // RPC: set_payout_profile(p_legal_name, p_kra_pin) — 20261118000000
+  setPayoutProfile(
+    legalName: string | null | undefined,
+    kraPin: string | null | undefined,
+    callerAuthId?: string,
+  ) {
+    const caller = this.activeCaller(callerAuthId);
+    const name = (legalName ?? "").trim().replace(/\s+/g, " ");
+    const pin = (kraPin ?? "").replace(/\s/g, "").toUpperCase();
+    // eslint-disable-next-line no-control-regex
+    if (name.length < 2 || name.length > 140 || /[\x00-\x1f\x7f]/.test(name)) {
+      throw new Error(
+        "Enter your full legal name as it appears on your ID (2 to 140 characters)",
+      );
+    }
+    if (!/^[AP][0-9]{9}[A-Z]$/.test(pin)) {
+      throw new Error(
+        "Enter a KRA PIN such as A012345678Z (a letter, nine digits, a letter)",
+      );
+    }
+    const now = new Date().toISOString();
+    const old = this.payoutProfiles.find(
+      (p) => p.member_id === caller.member_id,
+    );
+    if (old && old.legal_name === name && old.kra_pin === pin) {
+      return { status: "unchanged" as const, kyc_status: old.kyc_status };
+    }
+    if (old) {
+      // payout_profile_reset_on_change: a new name or PIN is verified again.
+      Object.assign(old, {
+        legal_name: name,
+        kra_pin: pin,
+        kyc_status: "pending",
+        kyc_decided_by: null,
+        kyc_decided_at: null,
+        kyc_note: null,
+        updated_at: now,
+      });
+    } else {
+      this.payoutProfiles.push({
+        member_id: caller.member_id,
+        legal_name: name,
+        kra_pin: pin,
+        kyc_status: "pending",
+        kyc_decided_by: null,
+        kyc_decided_at: null,
+        kyc_note: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    this.notify();
+    return { status: "saved" as const, kyc_status: "pending" as const };
+  }
+
+  // RPC: set_payout_destination(method, phone, bank_name, account_number, account_name)
+  setPayoutDestination(
+    method: string,
+    phone?: string | null,
+    bankName?: string | null,
+    accountNumber?: string | null,
+    accountName?: string | null,
+    callerAuthId?: string,
+  ) {
+    const caller = this.activeCaller(callerAuthId);
+    let v: Pick<
+      MockPayoutDestination,
+      "phone" | "bank_name" | "account_number" | "account_name"
+    >;
+    if (method === "mpesa") {
+      v = {
+        phone: normalizeKePhone(phone),
+        bank_name: null,
+        account_number: null,
+        account_name: null,
+      };
+    } else if (method === "bank") {
+      const bank = (bankName ?? "").trim().replace(/\s+/g, " ");
+      const account = (accountNumber ?? "").replace(/[\s-]/g, "").toUpperCase();
+      const holder = (accountName ?? "").trim().replace(/\s+/g, " ");
+      if (bank.length < 2 || bank.length > 100) {
+        throw new Error("Enter the bank name (2 to 100 characters)");
+      }
+      if (!/^[0-9A-Z]{4,34}$/.test(account)) {
+        throw new Error("Enter the account number (4 to 34 letters or digits)");
+      }
+      if (holder.length < 2 || holder.length > 140) {
+        throw new Error("Enter the name on the account (2 to 140 characters)");
+      }
+      v = {
+        phone: null,
+        bank_name: bank,
+        account_number: account,
+        account_name: holder,
+      };
+    } else {
+      throw new Error("Payout method must be mpesa or bank");
+    }
+
+    const now = new Date().toISOString();
+    let row = this.payoutDestinations.find(
+      (d) => d.member_id === caller.member_id,
+    );
+    const unchanged =
+      !!row &&
+      row.method === method &&
+      row.phone === v.phone &&
+      row.bank_name === v.bank_name &&
+      row.account_number === v.account_number &&
+      row.account_name === v.account_name;
+    if (!unchanged) {
+      if (row) {
+        Object.assign(row, {
+          method,
+          ...v,
+          version: row.version + 1,
+          changed_at: now,
+        });
+      } else {
+        row = {
+          member_id: caller.member_id,
+          method: method as "mpesa" | "bank",
+          ...v,
+          version: 1,
+          changed_at: now,
+          created_at: now,
+        };
+        this.payoutDestinations.push(row);
+      }
+      // Live: outbox email.payout_destination_changed (no mail in the mock).
+      this.notify();
+    }
+    const dest = row!;
+    return {
+      status: unchanged ? ("unchanged" as const) : ("saved" as const),
+      method: dest.method,
+      destination_hint: payoutDestinationHint(
+        dest.method,
+        dest.phone,
+        dest.bank_name,
+        dest.account_number,
+      ),
+      version: dest.version,
+      changed_at: dest.changed_at,
+      payouts_available_at: this.freezeEndsAt(dest).toISOString(),
+      open_requests_affected: this.redemptions.filter(
+        (r) =>
+          r.member_id === caller.member_id &&
+          (r.status === "pending" || r.status === "processing") &&
+          r.destination_version !== dest.version,
+      ).length,
+    };
+  }
+
+  // RPC: verify_payout_profile(p_member_id, p_decision, p_note) — admin, never own
+  verifyPayoutProfile(
+    memberId: string,
+    decision: string,
+    note?: string | null,
     callerAuthId?: string,
   ) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
-    if (!caller) throw new Error("Authentication required");
-    if (requestAmount == null || requestAmount <= 0)
+    if (!caller || !this.isAdmin(caller.id)) {
+      throw new Error(
+        "Not authorized: only administrators can verify payout profiles",
+      );
+    }
+    if (decision !== "verified" && decision !== "rejected") {
+      throw new Error("Decision must be verified or rejected");
+    }
+    const trimmedNote = (note ?? "").trim() || null;
+    if (trimmedNote && trimmedNote.length > 1000) {
+      throw new Error("The note is limited to 1000 characters");
+    }
+    const row = this.payoutProfiles.find((p) => p.member_id === memberId);
+    if (!row) throw new Error("Payout profile not found");
+    if (memberId === caller.member_id) {
+      throw new Error(
+        "Another administrator must verify your own payout profile",
+      );
+    }
+    if (
+      row.kyc_status === decision ||
+      (decision === "verified" && row.kyc_status !== "pending")
+    ) {
+      throw new Error(`This payout profile is already ${row.kyc_status}`);
+    }
+    const now = new Date().toISOString();
+    Object.assign(row, {
+      kyc_status: decision,
+      kyc_decided_by: caller.member_id,
+      kyc_decided_at: now,
+      kyc_note: trimmedNote,
+      updated_at: now,
+    });
+    this.notify();
+    return {
+      success: true as const,
+      member_id: memberId,
+      kyc_status: decision,
+      decided_by: caller.member_id,
+    };
+  }
+
+  // RPC: request_redemption(request_amount, currency_code) — 20261118000000
+  requestRedemption(
+    requestAmount: number,
+    currencyCode?: string | null,
+    callerAuthId?: string,
+  ) {
+    const caller = this.activeCaller(callerAuthId);
+    if (requestAmount == null || !(requestAmount > 0))
       throw new Error("The requested amount must be greater than zero");
+
+    const controls = this.payoutControls();
+    const tax = this.rules["payout_tax"] as
+      { withholding_rate?: number; threshold?: number } | undefined;
+    if (!controls || !tax) {
+      throw new Error(
+        "Payouts are not configured yet. Please try again later.",
+      );
+    }
+    if (controls.paused) {
+      throw new Error(
+        "Payouts are paused at the moment. Your balance is safe; please try again later.",
+      );
+    }
+    if (!this.payoutProfiles.some((p) => p.member_id === caller.member_id)) {
+      throw new Error(
+        "Add your legal name and KRA PIN before requesting a payout",
+      );
+    }
+    const dest = this.payoutDestinations.find(
+      (d) => d.member_id === caller.member_id,
+    );
+    if (!dest)
+      throw new Error("Add a payout destination before requesting a payout");
+    const availableAt = this.freezeEndsAt(dest);
+    if (availableAt.getTime() > Date.now()) {
+      throw new Error(
+        `Your payout destination changed recently. Payouts resume at ${formatEat(availableAt)} (East Africa Time).`,
+      );
+    }
 
     const rewards = this.getMyRewards(caller.id);
     const liquidStanding = rewards[0]?.liquid_standing ?? 0;
+    const maturing =
+      (rewards[0] as { maturing_balance?: number } | undefined)
+        ?.maturing_balance ?? 0;
 
     const cashRule = this.rules["cash_redemption"] as
       { conversion_rate?: number; min_points?: number } | undefined;
     const minPoints = cashRule?.min_points ?? 0;
     const rate = cashRule?.conversion_rate ?? 1.0;
+    if (requestAmount < minPoints)
+      throw new Error(`Minimum redeemable points is ${minPoints}`);
+    if (requestAmount > liquidStanding) {
+      throw new Error(
+        maturing > 0
+          ? `Insufficient available balance: ${liquidStanding}. Requested ${requestAmount}. A further ${maturing} becomes available as your rewards mature.`
+          : `Insufficient available balance: ${liquidStanding}. Requested ${requestAmount}.`,
+      );
+    }
     const currency = (this.rules["currency_default"] as string) ?? "KES";
     if (currencyCode && currencyCode.trim().toUpperCase() !== currency) {
       throw new Error(
         `Currency mismatch: payouts are issued in ${currency} only`,
       );
     }
-    if (payoutDetails != null && typeof payoutDetails !== "object") {
-      throw new Error("Payout details must be a JSON object");
-    }
-
-    if (requestAmount < minPoints)
-      throw new Error(`Minimum redeemable points is ${minPoints}`);
-    if (requestAmount > liquidStanding)
-      throw new Error(`Insufficient available balance: ${liquidStanding}`);
 
     const fiatValue = Math.round(requestAmount * rate * 10000) / 10000;
+    if (!Number.isInteger(fiatValue)) {
+      throw new Error(
+        `Payouts are made in whole ${currency} amounts: ${requestAmount} points convert to ${fiatValue.toFixed(4)} ${currency}. Choose an amount that converts to a whole number.`,
+      );
+    }
+    if (fiatValue > controls.max_per_payout) {
+      throw new Error(
+        `A single payout is limited to ${controls.max_per_payout} ${currency}`,
+      );
+    }
+    const dayStart = nairobiDayStart().getTime();
+    const memberToday = this.redemptions
+      .filter(
+        (r) =>
+          r.member_id === caller.member_id &&
+          r.status !== "rejected" &&
+          new Date(r.created_at).getTime() >= dayStart,
+      )
+      .reduce((sum, r) => sum + r.fiat_value, 0);
+    if (memberToday + fiatValue > controls.max_per_member_day) {
+      const left = Math.floor(
+        Math.max(controls.max_per_member_day - memberToday, 0),
+      );
+      throw new Error(
+        `Payout requests are limited to ${controls.max_per_member_day} ${currency} per day; ${left} ${currency} remain today.`,
+      );
+    }
+
+    const taxRate = tax.withholding_rate ?? 0;
+    const taxWithheld =
+      fiatValue > (tax.threshold ?? 0) ? Math.ceil(fiatValue * taxRate) : 0;
+    const hint = payoutDestinationHint(
+      dest.method,
+      dest.phone,
+      dest.bank_name,
+      dest.account_number,
+    );
     const req: MockRedemptionRequest = {
       id: safeUuid(),
       member_id: caller.member_id,
@@ -1389,7 +1801,17 @@ class MockDataStore {
       decided_at: null,
       decided_by: null,
       decided_reason: null,
-      metadata: payoutDetails ?? {},
+      metadata: {},
+      destination_method: dest.method,
+      destination_hint: hint,
+      destination_version: dest.version,
+      gross_amount: fiatValue,
+      tax_rate: taxRate,
+      tax_withheld: taxWithheld,
+      net_amount: fiatValue - taxWithheld,
+      approved_by: null,
+      approved_at: null,
+      payment_reference: null,
     };
 
     this.redemptions.unshift(req);
@@ -1403,50 +1825,166 @@ class MockDataStore {
       fiat_value: fiatValue,
       currency,
       status: "pending" as const,
+      gross_amount: fiatValue,
+      tax_withheld: taxWithheld,
+      net_amount: fiatValue - taxWithheld,
+      destination_hint: hint,
     };
   }
 
-  // RPC: process_redemption_request
+  // RPC: process_redemption_request(id, status, reason, payment_reference)
   processRedemptionRequest(
     requestId: string,
     status: "processing" | "paid" | "rejected",
     reason?: string | null,
+    paymentReference?: string | null,
     callerAuthId?: string,
   ) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
-    if (!caller || caller.role !== "admin") {
-      throw new Error("Only administrators can process redemption payouts");
+    if (!caller || !this.isAdmin(caller.id)) {
+      throw new Error(
+        "Not authorized: only administrators can process redemption requests",
+      );
+    }
+    if (!["processing", "paid", "rejected"].includes(status)) {
+      throw new Error("Target status must be processing, paid, or rejected");
     }
     const req = this.redemptions.find((r) => r.id === requestId);
     if (!req) throw new Error("Redemption request not found");
-    // Same order as the live RPC (20261109000002): maker-checker, then terminal states.
     if (req.member_id === caller.member_id) {
       throw new Error(
         "Another administrator must decide your own redemption request",
       );
     }
     if (
-      (req.status === "processing" && status === "processing") ||
       req.status === "paid" ||
-      req.status === "rejected"
+      req.status === "rejected" ||
+      (req.status === "processing" && status === "processing") ||
+      (req.status === "pending" && status === "paid")
     ) {
       throw new Error(
-        `Request ${req.id} is already in terminal state ${req.status}`,
+        `Request ${req.id} cannot move from ${req.status} to ${status}`,
+      );
+    }
+    const now = new Date().toISOString();
+    const decide = () => {
+      req.status = status;
+      req.decided_at = now;
+      req.decided_by = caller.member_id;
+      req.decided_reason = reason ?? null;
+    };
+    if (status === "rejected") {
+      decide();
+      this.notify();
+      return {
+        success: true as const,
+        request_id: req.id,
+        status,
+        decided_by: caller.member_id,
+      };
+    }
+
+    if (req.gross_amount == null) {
+      throw new Error(
+        "This request predates payout profiles. Reject it and ask the member to request again.",
+      );
+    }
+    const controls = this.payoutControls();
+    if (!controls || controls.paused) {
+      throw new Error(
+        "Payouts are paused. Unpause payout_controls before approving or paying.",
+      );
+    }
+    const profile = this.payoutProfiles.find(
+      (p) => p.member_id === req.member_id,
+    );
+    if (!profile || profile.kyc_status !== "verified") {
+      throw new Error(
+        "The member's legal name and KRA PIN are not verified yet",
+      );
+    }
+    const dest = this.payoutDestinations.find(
+      (d) => d.member_id === req.member_id,
+    );
+    if (!dest || dest.version !== req.destination_version) {
+      throw new Error(
+        "The member changed their payout destination after this request. Reject it; they can request again.",
+      );
+    }
+    if (this.freezeEndsAt(dest).getTime() > Date.now()) {
+      throw new Error(
+        "The member's payout destination is still in its waiting period",
       );
     }
 
-    req.status = status;
-    req.decided_at = new Date().toISOString();
-    req.decided_by = caller.member_id;
-    req.decided_reason = reason ?? null;
-    this.notify();
+    if (status === "processing") {
+      const dayStart = nairobiDayStart().getTime();
+      const globalToday = this.redemptions
+        .filter(
+          (r) =>
+            (r.status === "processing" || r.status === "paid") &&
+            r.approved_at != null &&
+            new Date(r.approved_at).getTime() >= dayStart,
+        )
+        .reduce((sum, r) => sum + (r.gross_amount ?? 0), 0);
+      if (globalToday + req.gross_amount > controls.max_global_day) {
+        const left = Math.floor(
+          Math.max(controls.max_global_day - globalToday, 0),
+        );
+        throw new Error(
+          `Today's payout limit of ${controls.max_global_day} ${req.currency} is reached; ${left} ${req.currency} remain. Approve it tomorrow or raise payout_controls.max_global_day.`,
+        );
+      }
+      decide();
+      req.approved_by = caller.member_id;
+      req.approved_at = now;
+      this.notify();
+      return {
+        success: true as const,
+        request_id: req.id,
+        status,
+        decided_by: caller.member_id,
+      };
+    }
 
+    const ref = (paymentReference ?? "").trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9/-]{5,39}$/.test(ref)) {
+      throw new Error(
+        "Enter the payment reference (the M-Pesa or bank transaction code, 6 to 40 letters or digits)",
+      );
+    }
+    if (this.redemptions.some((r) => r.payment_reference === ref)) {
+      // UNIQUE redemption_request_payment_reference_key → 23505 live.
+      throw new Error("This payment reference is already recorded");
+    }
+    decide();
+    req.payment_reference = ref;
+    this.payoutTaxRecords.push({
+      request_id: req.id,
+      member_id: req.member_id,
+      legal_name: profile.legal_name,
+      kra_pin: profile.kra_pin,
+      currency: req.currency,
+      gross_amount: req.gross_amount,
+      tax_rate: req.tax_rate ?? 0,
+      tax_withheld: req.tax_withheld ?? 0,
+      net_amount: req.net_amount ?? req.gross_amount,
+      destination_method: req.destination_method ?? dest.method,
+      destination_hint: req.destination_hint ?? "",
+      payment_reference: ref,
+      approved_by: req.approved_by ?? caller.member_id,
+      approved_at: req.approved_at ?? now,
+      paid_by: caller.member_id,
+      paid_at: now,
+    });
+    this.notify();
     return {
       success: true as const,
       request_id: req.id,
-      status: req.status,
+      status,
       decided_by: caller.member_id,
+      payment_reference: ref,
     };
   }
 

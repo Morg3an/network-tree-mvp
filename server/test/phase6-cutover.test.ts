@@ -13,17 +13,20 @@ const GATED = [
   "decide_sanction(uuid,boolean)",
   "flag_member(uuid,text)",
   "grant_admin(uuid)",
-  "process_redemption_request(uuid,text,text)",
+  "process_redemption_request(uuid,text,text,text)",
   "reactivate_member(uuid,text,boolean)",
   "record_skill_vouch(uuid,text)",
   "redeem_invitation(text,text)",
-  "request_redemption(numeric,text,jsonb)",
+  "request_redemption(numeric,text)",
   "request_to_join_group(uuid)",
   "revoke_admin(uuid)",
   "revoke_member(uuid,text)",
+  "set_payout_destination(text,text,text,text,text)",
+  "set_payout_profile(text,text)",
   "suspend_member(uuid,text)",
   "update_rule_config(text,jsonb)",
   "validate_invitation_token(text)",
+  "verify_payout_profile(uuid,text,text)",
 ] as const;
 
 const GUARD_MESSAGE = "This action is only available through the API gateway";

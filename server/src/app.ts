@@ -16,6 +16,7 @@ import { ledgerRoutes } from "./modules/ledger/routes.js";
 import { membersRoutes } from "./modules/members/routes.js";
 import { opportunitiesRoutes } from "./modules/opportunities/routes.js";
 import { redemptionsRoutes } from "./modules/redemptions/routes.js";
+import { payoutsRoutes } from "./modules/payouts/routes.js";
 import { webhooksRoutes } from "./modules/webhooks/routes.js";
 import type { ReplayStore } from "./modules/webhooks/replay.js";
 
@@ -100,6 +101,7 @@ export async function buildApp({ env, pools, limiter, replay, now, auth, extraRo
   await opportunitiesRoutes(app, { pools });
   await ledgerRoutes(app, { pools });
   await redemptionsRoutes(app, { pools });
+  await payoutsRoutes(app, { pools });
   await groupsRoutes(app, { pools });
   await invitationsRoutes(app, { env, pools, authenticator });
   await webhooksRoutes(app, { env, pools, replay, ...(now ? { now } : {}) });

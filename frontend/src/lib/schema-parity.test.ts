@@ -206,7 +206,6 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
   const redemptionRpc = await mockSupabase.rpc("request_redemption", {
     request_amount: 1000,
     currency_code: null,
-    payout_details: { method: "mpesa", phone: "+254 700 000 000" },
   });
   const redemptionError = (redemptionRpc as { error: unknown }).error;
   expect(
@@ -214,6 +213,34 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
     "request_redemption RPC failed while building the mock shape",
   ).toBeNull();
   shapes["redemption_request"] = await shapeFromSelect("redemption_request");
+
+  // Payout tables (migration 20261118000000): the Partner's seeded profile and
+  // destination, then a second admin approves and pays the request above so
+  // the admin-only tax record has a row.
+  shapes["member_payout_profile"] = await shapeFromSelect(
+    "member_payout_profile",
+  );
+  shapes["payout_destination"] = await shapeFromSelect("payout_destination");
+  const requestId = (redemptionRpc as { data: { request_id: string } }).data
+    .request_id;
+  mockStore.setCurrentUser(TEST_AS_ADMIN ?? null);
+  for (const [status, ref] of [
+    ["processing", null],
+    ["paid", "PARITY0001"],
+  ] as const) {
+    const decision = await mockSupabase.rpc("process_redemption_request", {
+      p_request_id: requestId,
+      p_status: status,
+      p_reason: null,
+      p_payment_reference: ref,
+    });
+    expect(
+      (decision as { error: unknown }).error,
+      `process_redemption_request(${status}) failed while building the mock shape`,
+    ).toBeNull();
+  }
+  shapes["payout_tax_record"] = await shapeFromSelect("payout_tax_record");
+  mockStore.setCurrentUser(partnerSeed);
 
   // Phase 1b tables (migration 20261102000000): the catalogue plus a live
   // join request so the membership projection has rows to derive from.
@@ -258,6 +285,9 @@ const TRACKED_TABLES = [
   "invitation",
   "group",
   "group_membership",
+  "member_payout_profile",
+  "payout_destination",
+  "payout_tax_record",
   "rule_config",
 ] as const;
 

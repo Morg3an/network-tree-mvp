@@ -145,7 +145,7 @@ function MyValueEventsList({
             My Events
           </CardTitle>
           <CardDescription>
-            Value events where you receive reward shares through your backing
+            Value events where you receive reward points through your backing
             chain or where you are the actor.
           </CardDescription>
         </CardHeader>
@@ -568,11 +568,11 @@ function EventDetailBody({
 
       <div>
         <p className="mb-1 text-xs font-medium text-muted-foreground">
-          Reward shares
+          Reward points paid
         </p>
         {detail.shares.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            No reward shares recorded for this event yet.
+            No reward points recorded for this event yet.
           </p>
         ) : (
           <ul className="space-y-1">

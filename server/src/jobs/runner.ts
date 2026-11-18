@@ -2,6 +2,7 @@ import { ErpnextError } from "../integrations/erpnext/client.js";
 import { createOpportunity, LockBusyError, PermanentJobError, pushStanding, type JobContext } from "./handlers.js";
 import { EmailError } from "../email/transport.js";
 import { sendInvitationEmail } from "./invitation-email.js";
+import { sendPayoutDestinationEmail } from "./payout-email.js";
 import { reconcileConvertedOpportunities, type ReconcileResult } from "./reconcile.js";
 
 export interface WorkerOptions {
@@ -23,7 +24,7 @@ interface ClaimedJob {
 
 /** Kinds that talk to ERPNext: not claimed while the circuit is open. */
 export const CRM_KINDS = ["crm.create_opportunity", "crm.push_standing"] as const;
-export const EMAIL_KINDS = ["email.invitation"] as const;
+export const EMAIL_KINDS = ["email.invitation", "email.payout_destination_changed"] as const;
 
 export interface TickResult {
   claimed: number;
@@ -67,6 +68,8 @@ export function createWorker(ctx: JobContext, opts: WorkerOptions) {
     ...(email && {
       "email.invitation": (j: ClaimedJob) =>
         sendInvitationEmail({ ...ctx, email }, String(j.payload["invitation_id"] ?? ""), j.sealed_secret),
+      "email.payout_destination_changed": (j: ClaimedJob) =>
+        sendPayoutDestinationEmail({ ...ctx, email }, String(j.payload["member_id"] ?? ""), Number(j.payload["version"])),
     }),
   };
 

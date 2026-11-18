@@ -345,3 +345,12 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- ------------------------------------------------------------------------------
+-- 7. Payouts (migration 20261118000000) are seeded PAUSED so a migrations-only
+--    (hosted) database moves no money until an admin unpauses them. The local
+--    stack unpauses them so redemption flows can be exercised.
+-- ------------------------------------------------------------------------------
+UPDATE public.rule_config
+   SET value = jsonb_set(value, '{paused}', 'false'::jsonb)
+ WHERE key = 'payout_controls' AND is_active AND (value->>'paused')::boolean;
