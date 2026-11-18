@@ -107,6 +107,12 @@ export const PERSONAS = {
 } as const;
 export type Persona = keyof typeof PERSONAS;
 
+/**
+ * Login password of the seeded personas: the public dev value from supabase/seed.sql
+ * (local stack only; seed.sql never runs on hosted). TEST_SEED_PASSWORD overrides it.
+ */
+const SEED_PASSWORD = process.env["TEST_SEED_PASSWORD"] ?? "Password123!";
+
 const tokenCache = new Map<Persona, string>();
 
 /** Real GoTrue password grant for a seeded persona (password from seed.sql). */
@@ -117,7 +123,7 @@ export async function tokenFor(persona: Persona, { fresh = false } = {}): Promis
   const res = await fetch(`${env.SUPABASE_URL}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: { apikey: ANON_KEY, "content-type": "application/json" },
-    body: JSON.stringify({ email: PERSONAS[persona].email, password: "Password123!" }),
+    body: JSON.stringify({ email: PERSONAS[persona].email, password: SEED_PASSWORD }),
   });
   if (!res.ok) throw new Error(`password grant for ${persona} failed: ${res.status} ${await res.text()}`);
   const body = (await res.json()) as { access_token: string };

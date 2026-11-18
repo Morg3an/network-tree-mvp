@@ -640,7 +640,8 @@ Contact webhook: `{"doctype","name","modified","sent_at"}`.
 
 Conventions (keep them, or the tests turn flaky or pollute the dev DB):
 - **Isolation:** test apps use a frozen limiter clock and a random Redis key prefix per instance.
-- **Connections:** fixtures use an owner connection (`TEST_DATABASE_URL_ADMIN`, default local `postgres`) only for setup and inspection; the code under test uses its least-privilege roles.
+- **Connections:** fixtures use an owner connection (`TEST_DATABASE_URL_ADMIN`, default local `postgres`) only for setup and inspection; the code under test uses its least-privilege roles. `tokenFor()` logs the seeded personas in with `TEST_SEED_PASSWORD` (default: the public dev password from `seed.sql`).
+- **No fixed password literals** in tests other than that default: generate them (`Pw-${randomUUID()}`, `"x".repeat(5)` for a too-short one), so secret scanners (GitGuardian on PRs) stay quiet.
 - **Members:** fresh members per test (`createTestMember`); `loginTestMember` gives a real GoTrue token and sets `raw_user_meta_data = '{}'` so the member-on-confirmation trigger stays idle. The seeded partner is used only where the seed mappings matter.
 - **Payable-balance fixture** (`fund()` in `redemptions.test.ts`, as owner): a fresh actor X; `backing(M, X)`; a `confirmed` `value_event` for X with both approver slots filled; a level-1 `reward_share` to M no larger than the event amount.
 - **Shared DB:** tests commit real rows, so counts are baseline-relative; fakes tag generated names per instance; test groups (`zz-test … <TAG>`) and fresh admins are removed in `afterAll`.

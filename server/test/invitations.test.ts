@@ -303,7 +303,7 @@ describe("POST /v1/join/*", () => {
     const me = await inviter();
     const data = await invite(t, me.token, invitee(), { send_email: false });
 
-    expect((await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "short" })).statusCode).toBe(400);
+    expect((await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "x".repeat(5) })).statusCode).toBe(400);
     const tooLong = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "é".repeat(37) });
     expect(tooLong.statusCode).toBe(400);
     expect(tooLong.json().error.issues[0].path).toBe("body.password");
@@ -336,7 +336,7 @@ describe("POST /v1/join/*", () => {
     const before = await hash();
     const data = await invite(t, me.token, email, { send_email: false });
 
-    const anon = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "Attacker-Pass-1" });
+    const anon = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Attacker-${randomUUID()}` });
     expect(anon.statusCode).toBe(403);
     const stranger = await call(j, "POST", "/v1/join/redeem", me.token, { token: data.token });
     expect(stranger.statusCode).toBe(403);
