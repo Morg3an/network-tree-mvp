@@ -200,7 +200,7 @@ Start from the tracked templates (`frontend/.env.example`, `server/.env.example`
 | Var | Meaning |
 |---|---|
 | `VITE_SUPABASE_URL` | Kong origin (`http://127.0.0.1:54321` locally). **Set it in every build.** A live build uses it for GoTrue only, and the CSP `connect-src` lists only `<origin>/auth/v1/` (`lib/csp.ts`). The `LOCAL_SUPABASE_URL` fallback in `lib/supabase.ts` is not added to the CSP, so a build without the variable has GoTrue blocked (fail closed). |
-| `VITE_SUPABASE_ANON_KEY` | anon key (local default: the well-known dev JWT, also the fallback in `lib/supabase.ts`). |
+| `VITE_SUPABASE_ANON_KEY` | anon key. **Set it in every build.** The fallback to the local dev JWT in `lib/supabase.ts` applies on the dev server only; a production build without it logs "CRITICAL: Supabase environment variables … are missing!" and the pages never hydrate. Locally `frontend/.env` holds it; CI reads it from `bunx supabase status -o env` (`ANON_KEY`). |
 | `VITE_USE_MOCK_DATA` | **Build-time only.** `true` → mock-data demo build: the mock engine answers every data call, persona switcher and demo quick logins render, `localStorage.use_mock_data` is honoured. Absent/false → **live build**: `stripMockEngine` replaces the mock modules with throwing stubs, `checkIsMockMode()` is constant `false`, no demo tooling. The dev server always has the mock and the tooling. |
 | `VITE_API_URL` | Gateway **origin** without `/v1` (e.g. `http://127.0.0.1:8787`; a trailing `/v1` or `/` is stripped, `api.ts` adds `/v1`). **Required for every live build**: it is the only data path; without it every data call fails with a clear configuration error. The frontend origin must be in the gateway's `CORS_ORIGINS`. Its origin is the gateway entry of CSP `connect-src`. Not a secret. |
 | `VITE_ERPNEXT_WEBHOOK_SECRET` | **Obsolete; no code reads it.** Never set it; CI greps the live bundle for the name. |
@@ -757,7 +757,7 @@ Redis service `redis:7-alpine` on 6380. Steps in order:
 4. `bunx supabase db lint || true` (informational).
 5. `frontend/`: `bun install --frozen-lockfile && bun run build`, then `bun run test`.
 6. Cache `~/.cache/ms-playwright`; `bunx playwright install --with-deps chromium`.
-7. Live e2e build: `NITRO_PRESET=node-server`, `VITE_USE_MOCK_DATA=false`, `VITE_SUPABASE_URL=http://127.0.0.1:54321`, `VITE_API_URL=http://127.0.0.1:8788`, `bun run build`.
+7. Live e2e build: `NITRO_PRESET=node-server`, `VITE_USE_MOCK_DATA=false`, `VITE_SUPABASE_URL=http://127.0.0.1:54321`, `VITE_API_URL=http://127.0.0.1:8788`, `VITE_SUPABASE_ANON_KEY` = the stack's `ANON_KEY` from `bunx supabase status -o env` (empty → the step fails), `bun run build`.
 8. Live-bundle grep of `.output/public`, 0 hits each: `admin1@networktree.io`, `emitMockWebhook`, `MockDataStore`, `Mock Engine Active`, `Demo Personas`, `Simulate ERPNext`, `VITE_ERPNEXT_WEBHOOK_SECRET`.
 9. `bun run typecheck:e2e`.
 10. Built gateway on 8788 from **`server/.env.example` only** (`RECONCILE_INTERVAL_SEC=0`, `CORS_ORIGINS="http://localhost:8080,http://127.0.0.1:4173"`; no real secret, webhooks 503, e-mail disabled, no worker); wait up to 30 s for `/readyz`.

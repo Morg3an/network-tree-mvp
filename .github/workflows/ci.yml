@@ -109,7 +109,14 @@ jobs:
           # Both origins become the CSP connect-src (lib/csp.ts).
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_API_URL: http://127.0.0.1:8788
-        run: bun run build
+        # A live build has no anon-key fallback (lib/supabase.ts uses it on the
+        # dev server only) and CI has no frontend/.env: take the stack's own
+        # local anon key, so no key literal lives in this file.
+        run: |
+          VITE_SUPABASE_ANON_KEY=$(bunx supabase status -o env | grep '^ANON_KEY=' | cut -d= -f2- | tr -d '"')
+          test -n "$VITE_SUPABASE_ANON_KEY" || { echo "supabase status gave no ANON_KEY"; exit 1; }
+          export VITE_SUPABASE_ANON_KEY
+          bun run build
 
       # A live build must not ship the mock engine (vite.config.ts
       # stripMockEngine) or any demo tooling. Each string is a fixture or UI
