@@ -1,7 +1,7 @@
 // frontend/src/context/MockSupabaseProvider.tsx
 //
 // MockSupabaseProvider: Context provider for managing the Mock Data Engine,
-// simulated personas (Admin 1, Partner, Morgan), and offline test states.
+// simulated personas (Admin 1, Partner, Member Two), and offline test states.
 
 import {
   createContext,
@@ -22,15 +22,14 @@ interface MockSupabaseContextType {
   resetMockState: () => void;
 }
 
-const MockSupabaseContext = createContext<MockSupabaseContextType | null>(null);
+const MockSupabaseContext =
+  /* @__PURE__ */ createContext<MockSupabaseContextType | null>(null);
 
 export function MockSupabaseProvider({ children }: { children: ReactNode }) {
   const [isMockMode, setIsMockMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     const stored = localStorage.getItem("use_mock_data");
-    return (
-      stored === "true" || import.meta.env["VITE_USE_MOCK_DATA"] === "true"
-    );
+    return stored === "true" || import.meta.env.VITE_USE_MOCK_DATA === "true";
   });
 
   const [currentUser, setCurrentUser] = useState<MockUser | null>(
@@ -72,7 +71,7 @@ export function MockSupabaseProvider({ children }: { children: ReactNode }) {
         isMockMode,
         toggleMockMode,
         currentUser,
-        simulatedUsers: SEED_USERS.slice(0, 4), // Admin 1, Admin 2, Partner, Morgan
+        simulatedUsers: SEED_USERS.slice(0, 4), // Admin 1, Admin 2, Partner, Member Two
         simulateLogin,
         resetMockState,
       }}

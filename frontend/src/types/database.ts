@@ -39,6 +39,14 @@ export interface IdentitySignal {
   created_at: string;
 }
 
+export interface SkillVouch {
+  id: string;
+  member_id: string;
+  vouched_by_member_id: string;
+  skill: string;
+  created_at: string;
+}
+
 export type ValueEventStatus =
   "pending_confirmation" | "confirmed" | "rejected";
 
@@ -67,6 +75,15 @@ export interface ValueEvent {
   created_at: string;
 }
 
+export interface ValueEventApproval {
+  id: string;
+  value_event_id: string;
+  approver_id: string;
+  approval_slot: "approver_1_id" | "approver_2_id" | string;
+  approval_type: "admin" | "designated" | string;
+  created_at: string;
+}
+
 export interface JoiningEdge {
   id: string;
   inviter_id: string;
@@ -87,7 +104,31 @@ export interface RewardShare {
   recipient_id: string;
   level: number;
   amount: number;
+  /** Maturity flag driving the redeemable (liquid) balance. */
+  status?: "accrued" | "payable" | "voided" | "reinstated" | string;
+  /** Business-day maturity (20261112000000); NULL only for legacy payable rows. */
+  payable_at?: string | null;
   created_at: string;
+}
+
+export interface Group {
+  id: string;
+  name: string;
+  description: string | null;
+  admin_only: boolean;
+  min_standing_score: number | null;
+  created_at: string;
+}
+
+export interface GroupMembership {
+  id: string;
+  group_id: string;
+  member_id: string;
+  status: "pending" | "active" | "rejected" | string;
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  decided_reason: string | null;
 }
 
 export interface ConfirmValueEventRpcResult {
@@ -177,6 +218,69 @@ export type Database = {
           },
         ];
       };
+      redemption_request: {
+        Row: {
+          id: string;
+          member_id: string;
+          points_deducted: number;
+          fiat_value: number;
+          currency: string;
+          status: string;
+          created_at: string;
+          decided_at: string | null;
+          decided_by: string | null;
+          decided_reason: string | null;
+          metadata: Json;
+        };
+        Insert: {
+          id?: string;
+          member_id: string;
+          points_deducted: number;
+          fiat_value: number;
+          currency: string;
+          status?: string;
+          created_at?: string;
+          decided_at?: string | null;
+          decided_by?: string | null;
+          decided_reason?: string | null;
+        };
+        Update: {
+          // Financial columns are immutable (trigger-enforced); only the
+          // lifecycle fields may move, via the admin RPC.
+          status?: string;
+          decided_at?: string | null;
+          decided_by?: string | null;
+          decided_reason?: string | null;
+        };
+        Relationships: [];
+      };
+      status_history: {
+        Row: {
+          id: string;
+          member_id: string;
+          from_status: string;
+          to_status: string;
+          reason: string;
+          decided_at: string;
+        };
+        Insert: {
+          id?: string;
+          member_id: string;
+          from_status?: string;
+          to_status: string;
+          reason: string;
+          decided_at?: string;
+        };
+        Update: {
+          id?: string;
+          member_id?: string;
+          from_status?: string;
+          to_status?: string;
+          reason?: string;
+          decided_at?: string;
+        };
+        Relationships: [];
+      };
       invitation: {
         Row: {
           created_at: string;
@@ -255,6 +359,30 @@ export type Database = {
         };
         Relationships: [];
       };
+      skill_vouch: {
+        Row: {
+          created_at: string;
+          id: string;
+          member_id: string;
+          skill: string;
+          vouched_by_member_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          id?: string;
+          member_id: string;
+          skill: string;
+          vouched_by_member_id: string;
+        };
+        Update: {
+          created_at?: string;
+          id?: string;
+          member_id?: string;
+          skill?: string;
+          vouched_by_member_id?: string;
+        };
+        Relationships: [];
+      };
       joining_edge: {
         Row: {
           created_at: string;
@@ -329,6 +457,8 @@ export type Database = {
           level: number;
           recipient_id: string;
           value_event_id: string;
+          status?: "accrued" | "payable" | "voided" | "reinstated";
+          payable_at?: string | null;
         };
         Insert: {
           amount: number;
@@ -337,6 +467,8 @@ export type Database = {
           level: number;
           recipient_id: string;
           value_event_id: string;
+          status?: "accrued" | "payable" | "voided" | "reinstated";
+          payable_at?: string | null;
         };
         Update: {
           amount?: number;
@@ -421,9 +553,83 @@ export type Database = {
           },
         ];
       };
+      value_event_approval: {
+        Row: {
+          approval_slot: string;
+          approval_type: string;
+          approver_id: string;
+          created_at: string;
+          id: string;
+          value_event_id: string;
+        };
+        Insert: {
+          approval_slot: string;
+          approval_type?: string;
+          approver_id: string;
+          created_at?: string;
+          id?: string;
+          value_event_id: string;
+        };
+        Update: {
+          approval_slot?: string;
+          approval_type?: string;
+          approver_id?: string;
+          created_at?: string;
+          id?: string;
+          value_event_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "value_event_approval_value_event_id_fkey";
+            columns: ["value_event_id"];
+            isOneToOne: false;
+            referencedRelation: "value_event";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "value_event_approval_approver_id_fkey";
+            columns: ["approver_id"];
+            isOneToOne: false;
+            referencedRelation: "member";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
-      [_ in never]: never;
+      my_rewards: {
+        Row: {
+          reward_id: string;
+          value_event_id: string;
+          recipient_id: string;
+          level: number;
+          amount: number;
+          event_amount: number;
+          currency: string;
+          event_status: string;
+          actor_id: string;
+          event_created_at: string;
+          event_reference: string | null;
+          event_description: string | null;
+          incoming: boolean;
+          total_accrued: number;
+          points_deducted: number;
+          liquid_standing: number;
+          share_status:
+            "accrued" | "payable" | "voided" | "reinstated" | string;
+          /** 20261112000000: when the share matures (NULL = legacy payable). */
+          share_payable_at: string | null;
+          /** Share counts toward liquid_standing right now. */
+          share_available: boolean;
+          /** Caller's accrued/reinstated shares that have not matured yet. */
+          maturing_balance: number;
+        };
+        Relationships: [];
+      };
+      group: {
+        Row: Group;
+        Relationships: [];
+      };
     };
     Functions: {
       confirm_value_event: {
@@ -452,11 +658,112 @@ export type Database = {
         Args: Record<PropertyKey, never>;
         Returns: boolean;
       };
+      get_active_rules: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_dashboard_summary: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_skill_vouches: {
+        Args: { p_member_id: string };
+        Returns: Json;
+      };
+      open_sanctions: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      suspend_member: {
+        Args: {
+          p_member_id: string;
+          p_reason: string;
+        };
+        Returns: Json;
+      };
+      reactivate_member: {
+        Args: {
+          p_member_id: string;
+          p_note: string;
+          /** 20261112000000: reinstate the voids since the latest suspension. */
+          p_reinstate_shares?: boolean;
+        };
+        Returns: Json;
+      };
+      revoke_member: {
+        Args: {
+          p_member_id: string;
+          p_reason: string;
+        };
+        Returns: Json;
+      };
+      decide_sanction: {
+        Args: {
+          p_sanction_id: string;
+          p_uphold: boolean;
+        };
+        Returns: Json;
+      };
+      validate_invitation_token: {
+        Args: {
+          p_token: string;
+        };
+        Returns: Json;
+      };
       redeem_invitation: {
         Args: {
           p_token: string;
           p_password: string;
         };
+        Returns: Json;
+      };
+      request_redemption: {
+        Args: {
+          request_amount: number;
+          currency_code?: string | null;
+          payout_details?: Json | null;
+        };
+        Returns: Json;
+      };
+      request_to_join_group: {
+        Args: { p_group_id: string };
+        Returns: Json;
+      };
+      decide_group_membership: {
+        Args: {
+          p_membership_id: string;
+          p_action: "approve" | "reject";
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      process_redemption_request: {
+        Args: {
+          p_request_id: string;
+          p_status: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      update_rule_config: {
+        Args: {
+          p_key: string;
+          p_value: Json;
+        };
+        Returns: Json;
+      };
+      get_network: {
+        Args: Record<PropertyKey, never>;
+        Returns: Json;
+      };
+      get_value_event_detail: {
+        Args: {
+          p_event_id: string;
+        };
+        Returns: Json;
+      };
+      record_skill_vouch: {
+        Args: { p_member_id: string; p_skill: string };
         Returns: Json;
       };
     };

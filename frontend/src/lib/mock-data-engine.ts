@@ -1,8 +1,17 @@
 // frontend/src/lib/mock-data-engine.ts
 //
-// Mock Data Engine: Perfectly replicates the database state from seed_rewards_test.sql.
+// Mock Data Engine: Perfectly replicates the database state from supabase/fixtures/rewards_demo.sql.
 // Provides in-memory persistence, RPC simulation, and authentication simulation
-// for admin1@networktree.io, partner@networktree.io, and mulweyemorgan12@gmail.com.
+// for admin1@networktree.io, partner@networktree.io, and member2@networktree.io.
+
+import {
+  DEFAULT_REWARD_MATURITY,
+  rewardPayableAt,
+  shareAvailable,
+  shareMaturing,
+  type RewardMaturityRule,
+} from "./reward-maturity";
+import { planRewardShares, type MemberStatus } from "./reward-split";
 
 export function safeUuid(): string {
   if (
@@ -25,14 +34,41 @@ export interface MockUser {
   full_name: string;
   role: "admin" | "member";
   standing_score: number;
+  /** Initial lifecycle status (default active); changes live in the store. */
+  status?: MemberStatus;
+}
+
+/** status_history row (lifecycle decisions). */
+export interface MockStatusChange {
+  member_id: string;
+  from_status: MemberStatus;
+  to_status: MemberStatus;
+  reason: string;
+  decided_by: string;
+  decided_at: string;
+}
+
+/** reward_share_status_log row (20261112000000): every void and reinstatement. */
+export interface MockShareStatusChange {
+  reward_share_id: string;
+  from_status: MockRewardShare["status"] | null;
+  to_status: MockRewardShare["status"];
+  cause: string;
+  changed_by: string | null;
+  changed_at: string;
 }
 
 export interface MockInvitation {
   id: string;
   inviter_id: string;
+  /** SHA-256-style digest of the one-time token — the raw token is never stored. */
+  token_hash: string;
   email: string;
-  token: string;
+  status: "pending" | "redeemed" | "revoked" | string;
   created_at: string;
+  expires_at: string;
+  redeemed_by_auth_id: string | null;
+  redeemed_at: string | null;
 }
 
 export interface MockBacking {
@@ -67,6 +103,10 @@ export interface MockRewardShare {
   recipient_id: string;
   level: 1 | 2;
   amount: number;
+  /** Maturity flag driving the redeemable (liquid) balance. */
+  status: "payable" | "accrued" | "voided" | "reinstated";
+  /** Business-day maturity (20261112000000): NULL only for legacy `payable` rows. */
+  payable_at: string | null;
   created_at: string;
 }
 
@@ -81,10 +121,33 @@ export interface MockRedemptionRequest {
   decided_at: string | null;
   decided_by: string | null;
   decided_reason: string | null;
+  /** Payout details (MPESA number / bank details), mirroring the ledger. */
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * opportunity_tracker row (AGENTS.md §5.6): the ONLY deal-related table that
+ * may change freely. Ledger writes still happen exclusively via the
+ * erpnext-webhook path.
+ */
+export interface MockOpportunity {
+  id: string;
+  member_id: string;
+  opportunity_type: "A" | "B" | "D" | "E";
+  title: string;
+  estimated_value: number | null;
+  currency: string | null;
+  notes: string | null;
+  referred_by_contact_ids: string[];
+  status: string;
+  /** Live schema column (webhook reconciliation target), mirrors PostgreSQL. */
+  erpnext_lead_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 // -----------------------------------------------------------------------------
-// SEED IDENTIFIERS (Exact matches from seed_rewards_test.sql & seed.sql)
+// SEED IDENTIFIERS (Exact matches from supabase/fixtures/rewards_demo.sql & seed.sql)
 // -----------------------------------------------------------------------------
 export const SEED_USERS: MockUser[] = [
   {
@@ -114,8 +177,8 @@ export const SEED_USERS: MockUser[] = [
   {
     id: "a4444444-4444-4444-a444-444444444444",
     member_id: "b4444444-4444-4444-b444-444444444444",
-    email: "mulweyemorgan12@gmail.com",
-    full_name: "Morgan Mulweye",
+    email: "member2@networktree.io",
+    full_name: "Member Two",
     role: "member",
     standing_score: 10500, // 3500 (M1 L1) + 7000 (M2 L1)
   },
@@ -154,17 +217,17 @@ export const SEED_USERS: MockUser[] = [
   },
 ];
 
-// Backing chains from seed_rewards_test.sql:
-// Chain 1: Admin 1 -> Morgan -> New Member
+// Backing chains from supabase/fixtures/rewards_demo.sql:
+// Chain 1: Admin 1 -> Member Two -> New Member
 // Chain 2: Admin 2 -> Partner -> Client Alpha
 // Chain 3: Partner -> Sub-Partner -> Retail Merchant
 export const SEED_BACKING: MockBacking[] = [
   {
     backer_id: "b1111111-1111-4111-b111-111111111111", // Admin 1
-    backed_id: "b4444444-4444-4444-b444-444444444444", // Morgan
+    backed_id: "b4444444-4444-4444-b444-444444444444", // Member Two
   },
   {
-    backer_id: "b4444444-4444-4444-b444-444444444444", // Morgan
+    backer_id: "b4444444-4444-4444-b444-444444444444", // Member Two
     backed_id: "d1111111-1111-4111-d111-111111111111", // New Member
   },
   {
@@ -185,9 +248,9 @@ export const SEED_BACKING: MockBacking[] = [
   },
 ];
 
-// Value Events from seed_rewards_test.sql:
-// M1: 5,000 KES (Confirmed, Morgan L1 3,500)
-// M2: 10,000 KES (Confirmed, Morgan L1 7,000)
+// Value Events from supabase/fixtures/rewards_demo.sql:
+// M1: 5,000 KES (Confirmed, Member Two L1 3,500)
+// M2: 10,000 KES (Confirmed, Member Two L1 7,000)
 // P1: 20,000 KES (Confirmed, Partner L1 14,000)
 // P2: 10,000 KES (Confirmed, Partner L2 3,000, Sub-Partner L1 7,000)
 // P3: 15,000 KES (Pending, Admin 1 signed, awaiting Admin 2 co-signer, Partner L1 10,500)
@@ -350,13 +413,15 @@ export const SEED_APPROVALS: MockApproval[] = [
 ];
 
 export const SEED_REWARD_SHARES: MockRewardShare[] = [
-  // M1 (5,000 KES): Morgan L1 3,500; Admin 1 L2 1,500
+  // M1 (5,000 KES): Member Two L1 3,500; Admin 1 L2 1,500
   {
     id: "20000000-0000-0000-0000-000000000001",
     value_event_id: "f1111111-1111-4111-f111-111111111111",
-    recipient_id: "b4444444-4444-4444-b444-444444444444", // Morgan
+    recipient_id: "b4444444-4444-4444-b444-444444444444", // Member Two
     level: 1,
     amount: 3500,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
   },
   {
@@ -365,15 +430,19 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "b1111111-1111-4111-b111-111111111111", // Admin 1
     level: 2,
     amount: 1500,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
   },
-  // M2 (10,000 KES): Morgan L1 7,000; Admin 1 L2 3,000
+  // M2 (10,000 KES): Member Two L1 7,000; Admin 1 L2 3,000
   {
     id: "20000000-0000-0000-0000-000000000003",
     value_event_id: "f2222222-2222-4222-f222-222222222222",
-    recipient_id: "b4444444-4444-4444-b444-444444444444", // Morgan
+    recipient_id: "b4444444-4444-4444-b444-444444444444", // Member Two
     level: 1,
     amount: 7000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 86400000).toISOString(),
   },
   {
@@ -382,6 +451,8 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "b1111111-1111-4111-b111-111111111111", // Admin 1
     level: 2,
     amount: 3000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 86400000).toISOString(),
   },
   // P1 (20,000 KES): Partner L1 14,000; Admin 2 L2 6,000
@@ -391,6 +462,8 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "b3333333-3333-4333-b333-333333333333", // Partner
     level: 1,
     amount: 14000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
   },
   {
@@ -399,6 +472,8 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "b2222222-2222-4222-b222-222222222222", // Admin 2
     level: 2,
     amount: 6000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
   },
   // P2 (10,000 KES): Sub-Partner L1 7,000; Partner L2 3,000
@@ -408,6 +483,8 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "d3333333-3333-4333-d333-333333333333", // Sub-Partner
     level: 1,
     amount: 7000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
   },
   {
@@ -416,15 +493,19 @@ export const SEED_REWARD_SHARES: MockRewardShare[] = [
     recipient_id: "b3333333-3333-4333-b333-333333333333", // Partner
     level: 2,
     amount: 3000,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
   },
-  // P3 (15,000 KES): Partner L1 10,500 (seeded pending share from seed_rewards_test.sql lines 207-210)
+  // P3 (15,000 KES): Partner L1 10,500 (seeded pending share from supabase/fixtures/rewards_demo.sql lines 207-210)
   {
     id: "20000000-0000-0000-0000-000000000009",
     value_event_id: "f5555555-5555-4555-f555-555555555555",
     recipient_id: "b3333333-3333-4333-b333-333333333333", // Partner
     level: 1,
     amount: 10500,
+    status: "payable",
+    payable_at: null,
     created_at: new Date(Date.now() - 4 * 3600000).toISOString(),
   },
 ];
@@ -434,7 +515,66 @@ export const SEED_RULES: Record<string, unknown> = {
   reward_percentages: { level_1: 0.7, level_2: 0.3 },
   score_decay: { decay_percent: 0.05, period_days: 30, vouch_grace_days: 14 },
   cash_redemption: { conversion_rate: 1.0, min_points: 500 },
+  reward_maturity: DEFAULT_REWARD_MATURITY,
 };
+
+export interface MockGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  admin_only: boolean;
+  min_standing_score: number | null;
+  created_at: string;
+}
+
+export interface MockGroupMembership {
+  id: string;
+  group_id: string;
+  member_id: string;
+  status: "pending" | "active" | "rejected";
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  decided_reason: string | null;
+}
+
+export const SEED_GROUPS: MockGroup[] = [
+  {
+    id: "c1111111-1111-4111-c111-111111111111",
+    name: "Software Engineering",
+    description:
+      "Practice area for build squads, delivery guilds and peer mentorship.",
+    admin_only: false,
+    min_standing_score: null,
+    created_at: "2026-10-24T09:00:00.000Z",
+  },
+  {
+    id: "c2222222-2222-4222-c222-222222222222",
+    name: "Cloud & Infrastructure",
+    description: "Practice area for platform, DevOps and cloud members.",
+    admin_only: false,
+    min_standing_score: 0,
+    created_at: "2026-10-24T09:00:00.000Z",
+  },
+];
+
+/** ERPNext status values are preserved in mock tracker rows for UI coverage. */
+export const SEED_OPPORTUNITIES: MockOpportunity[] = [
+  {
+    id: "30000000-0000-4000-8000-000000000001",
+    member_id: "b3333333-3333-4333-b333-333333333333",
+    opportunity_type: "B",
+    title: "Enterprise platform expansion",
+    estimated_value: 250000,
+    currency: "KES",
+    notes: "Signed engagement received through ERPNext.",
+    referred_by_contact_ids: [],
+    status: "Converted",
+    erpnext_lead_id: "OPP-SEED-CONVERTED-001",
+    created_at: "2026-10-20T09:00:00.000Z",
+    updated_at: "2026-10-21T14:30:00.000Z",
+  },
+];
 
 // -----------------------------------------------------------------------------
 // IN-MEMORY MOCK STORE
@@ -448,6 +588,13 @@ class MockDataStore {
   rules: Record<string, unknown> = { ...SEED_RULES };
   redemptions: MockRedemptionRequest[] = [];
   invitations: MockInvitation[] = [];
+  groups: MockGroup[] = [...SEED_GROUPS];
+  groupMemberships: MockGroupMembership[] = [];
+  opportunities: MockOpportunity[] = [...SEED_OPPORTUNITIES];
+  /** Lifecycle status overrides (seed objects stay untouched). */
+  memberStatuses = new Map<string, MemberStatus>();
+  statusHistory: MockStatusChange[] = [];
+  shareStatusLog: MockShareStatusChange[] = [];
   skillVouches: {
     id: string;
     member_id: string;
@@ -503,7 +650,7 @@ class MockDataStore {
   private listeners: (() => void)[] = [];
 
   constructor() {
-    // Restore or default to Morgan or Partner
+    // Restore or default to Member Two or Partner
     const storedUserId =
       typeof window !== "undefined"
         ? localStorage.getItem("mock_current_auth_id")
@@ -533,8 +680,21 @@ class MockDataStore {
     this.rules = { ...SEED_RULES };
     this.redemptions = [];
     this.invitations = [];
+    this.groups = [...SEED_GROUPS];
+    this.groupMemberships = [];
+    this.opportunities = [...SEED_OPPORTUNITIES];
     this.skillVouches = [];
+    this.memberStatuses = new Map();
+    this.statusHistory = [];
+    this.shareStatusLog = [];
     this.notify();
+  }
+
+  /** member.status, as the live table would return it. */
+  memberStatus(memberId: string): MemberStatus | undefined {
+    const user = this.users.find((u) => u.member_id === memberId);
+    if (!user) return undefined;
+    return this.memberStatuses.get(memberId) ?? user.status ?? "active";
   }
 
   setCurrentUser(userOrEmail: MockUser | string | null) {
@@ -560,7 +720,10 @@ class MockDataStore {
   isAdmin(authId?: string): boolean {
     const id = authId ?? this.currentUser?.id;
     const user = this.users.find((u) => u.id === id);
-    return user?.role === "admin";
+    // Live is_admin(): an active member with an admin role.
+    return (
+      user?.role === "admin" && this.memberStatus(user.member_id) === "active"
+    );
   }
 
   // RPC: confirm_value_event
@@ -568,7 +731,7 @@ class MockDataStore {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
     if (!caller) throw new Error("Authentication required");
-    if (caller.role !== "admin")
+    if (!this.isAdmin(caller.id))
       throw new Error(
         "Not authorized: only administrators can sign off value events",
       );
@@ -604,19 +767,31 @@ class MockDataStore {
       };
     }
 
-    let field: "approver_1_id" | "approver_2_id";
-    let fullyConfirmed = false;
+    const field: "approver_1_id" | "approver_2_id" = event.approver_1_id
+      ? "approver_2_id"
+      : "approver_1_id";
+    const fullyConfirmed =
+      field === "approver_2_id" || event.approver_2_id !== null;
 
-    if (!event.approver_1_id) {
-      field = "approver_1_id";
-      event.approver_1_id = caller.member_id;
-      fullyConfirmed = event.approver_2_id !== null;
-    } else {
-      field = "approver_2_id";
-      event.approver_2_id = caller.member_id;
-      fullyConfirmed = true;
-    }
+    // Plan the mint BEFORE touching the slot or the approval: a hold (22023)
+    // rolls back the final signature in the database, so nothing may change.
+    const alreadyMinted = this.rewardShares.some(
+      (rs) => rs.value_event_id === eventId,
+    );
+    const planned =
+      fullyConfirmed && !alreadyMinted
+        ? planRewardShares({
+            actorId: event.actor_id,
+            amount: event.amount,
+            metadata: event.metadata,
+            backerOf: (id) =>
+              this.backing.find((b) => b.backed_id === id)?.backer_id,
+            statusOf: (id) => this.memberStatus(id),
+            percentages: this.rules["reward_percentages"],
+          })
+        : [];
 
+    event[field] = caller.member_id;
     this.approvals.push({
       id: safeUuid(),
       value_event_id: eventId,
@@ -629,43 +804,34 @@ class MockDataStore {
     let sharesCreated = 0;
     if (fullyConfirmed) {
       event.status = "confirmed";
-      // Calculate reward shares if not yet generated
-      const existingShares = this.rewardShares.filter(
-        (rs) => rs.value_event_id === eventId,
-      );
-      if (existingShares.length === 0) {
-        // Find direct backer (L1) and second-tier backer (L2)
-        const l1Backing = this.backing.find(
-          (b) => b.backed_id === event.actor_id,
-        );
-        if (l1Backing) {
-          const l1Share = event.amount * 0.7;
-          this.rewardShares.push({
-            id: safeUuid(),
-            value_event_id: eventId,
-            recipient_id: l1Backing.backer_id,
-            level: 1,
-            amount: l1Share,
-            created_at: new Date().toISOString(),
+      const mintedAt = new Date();
+      const payableAt = rewardPayableAt(
+        mintedAt,
+        this.rules["reward_maturity"] as RewardMaturityRule | undefined,
+      ).toISOString();
+      for (const share of planned) {
+        const id = safeUuid();
+        this.rewardShares.push({
+          id,
+          value_event_id: eventId,
+          recipient_id: share.recipient_id,
+          level: share.level,
+          amount: share.amount,
+          status: share.status,
+          payable_at: payableAt,
+          created_at: mintedAt.toISOString(),
+        });
+        if (share.status === "voided") {
+          this.shareStatusLog.push({
+            reward_share_id: id,
+            from_status: null,
+            to_status: "voided",
+            cause: "minted_to_inactive_recipient",
+            changed_by: caller.member_id,
+            changed_at: mintedAt.toISOString(),
           });
-          sharesCreated++;
-
-          const l2Backing = this.backing.find(
-            (b) => b.backed_id === l1Backing.backer_id,
-          );
-          if (l2Backing) {
-            const l2Share = event.amount * 0.3;
-            this.rewardShares.push({
-              id: safeUuid(),
-              value_event_id: eventId,
-              recipient_id: l2Backing.backer_id,
-              level: 2,
-              amount: l2Share,
-              created_at: new Date().toISOString(),
-            });
-            sharesCreated++;
-          }
         }
+        sharesCreated++;
       }
     }
 
@@ -681,77 +847,12 @@ class MockDataStore {
     };
   }
 
-  // RPC: admin_propose_value_event. The proposer occupies approval slot 1;
-  // a distinct admin must still supply slot 2 before any shares are minted.
-  adminProposeValueEvent(
-    actorId: string,
-    amount: number,
-    reference?: string | null,
-    description?: string | null,
-    currency?: string | null,
-    callerAuthId?: string,
-  ) {
-    const authId = callerAuthId ?? this.currentUser?.id;
-    const caller = this.users.find((u) => u.id === authId);
-    if (!caller || caller.role !== "admin") {
-      throw new Error(
-        "Not authorized: only administrators can propose value events",
-      );
-    }
-    const actor = this.users.find((u) => u.member_id === actorId);
-    if (!actor) throw new Error("Actor member not found");
-    if (actor.member_id === caller.member_id) {
-      throw new Error(
-        "You cannot propose a value event where you are the actor",
-      );
-    }
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error("Amount must be greater than zero");
-    }
-
-    const event: MockValueEvent = {
-      id: safeUuid(),
-      actor_id: actor.member_id,
-      amount,
-      currency: (
-        currency ||
-        (this.rules["currency_default"] as string) ||
-        "KES"
-      ).toUpperCase(),
-      approver_1_id: caller.member_id,
-      approver_2_id: null,
-      status: "pending_confirmation",
-      metadata: {
-        event_reference: reference?.trim() || "ADMIN-DIRECT",
-        description: description?.trim() || "Value event recorded by admin",
-        proposed_by_admin: caller.member_id,
-        actor_name: actor.full_name,
-      },
-      created_at: new Date().toISOString(),
-    };
-    this.events.unshift(event);
-    this.approvals.unshift({
-      id: safeUuid(),
-      value_event_id: event.id,
-      approver_id: caller.member_id,
-      approval_slot: "approver_1_id",
-      approval_type: "admin",
-      created_at: event.created_at,
-    });
-    this.notify();
-    return {
-      success: true,
-      event_id: event.id,
-      status: "pending_confirmation",
-      approver_1_id: caller.member_id,
-    };
-  }
-
   emitMockWebhook(
     actorId: string | undefined,
     amount: number,
     reference: string,
     currency: string,
+    trackerId?: string,
   ) {
     const actor =
       this.users.find((user) => user.member_id === actorId) ??
@@ -769,15 +870,54 @@ class MockDataStore {
       status: "pending_confirmation",
       metadata: {
         event_reference: reference,
-        description: "ERPNext webhook: Opportunity closed won",
+        description: "ERPNext webhook: Deal won",
         erpnext_deal_id: reference,
         actor_name: actor.full_name,
+        ...this.captureAttribution(actor.member_id, trackerId),
       },
       created_at: new Date().toISOString(),
     };
     this.events.unshift(event);
     this.notify();
     return event;
+  }
+
+  /**
+   * D3 (20261109000003): co-referrers are frozen from the tracker the deal
+   * names, never from the payload. Same keys as ingest_erpnext_opportunity.
+   */
+  private captureAttribution(
+    actorId: string,
+    trackerId: string | undefined,
+  ): Record<string, unknown> {
+    const tracker = trackerId
+      ? this.opportunities.find((o) => o.id === trackerId)
+      : undefined;
+    if (!tracker) return { attribution_source: "none" };
+    if (tracker.member_id !== actorId)
+      return {
+        attribution_source: "none",
+        attribution_note: "tracker_owner_mismatch",
+      };
+    const ids = [...new Set(tracker.referred_by_contact_ids.filter(Boolean))];
+    if (ids.length === 0) return { attribution_source: "tracker" };
+    const unknown = ids.filter((id) => this.memberStatus(id) === undefined);
+    const inactive = ids.filter((id) => {
+      const status = this.memberStatus(id);
+      return status !== undefined && status !== "active";
+    });
+    const includesActor = ids.includes(actorId);
+    return {
+      attribution_source: "tracker",
+      l1_attribution_override: ids,
+      l1_attribution_check: {
+        status:
+          unknown.length || inactive.length || includesActor ? "hold" : "ok",
+        unknown_ids: unknown,
+        inactive_ids: inactive,
+        includes_actor: includesActor,
+      },
+    };
   }
 
   // RPC: get_dashboard_summary. Pending rewards are projections only; this
@@ -811,7 +951,10 @@ class MockDataStore {
       const event = this.events.find(
         (candidate) => candidate.id === share.value_event_id,
       );
-      return event?.status === "confirmed" ? sum + share.amount : sum;
+      // Voided shares are not standing (20261112000000, get_dashboard_summary).
+      return event?.status === "confirmed" && share.status !== "voided"
+        ? sum + share.amount
+        : sum;
     }, 0);
 
     return {
@@ -930,7 +1073,7 @@ class MockDataStore {
     if (!user) return 0;
     // Calculate confirmed reward shares
     const confirmedShares = this.rewardShares
-      .filter((rs) => rs.recipient_id === memberId)
+      .filter((rs) => rs.recipient_id === memberId && rs.status !== "voided")
       .reduce((sum, rs) => {
         const ev = this.events.find((e) => e.id === rs.value_event_id);
         return ev?.status === "confirmed" ? sum + rs.amount : sum;
@@ -958,18 +1101,24 @@ class MockDataStore {
       (e) => e.actor_id === memberId,
     );
 
+    // Same aggregates as the live view (20261112000000): voided shares never
+    // count; only matured (or legacy payable) shares are redeemable.
+    const now = new Date();
     const totalAccrued = callerShares
-      .filter((rs) => {
-        const ev = this.events.find((e) => e.id === rs.value_event_id);
-        return ev?.status === "confirmed";
-      })
+      .filter((rs) => rs.status !== "voided")
+      .reduce((sum, rs) => sum + rs.amount, 0);
+    const availableShares = callerShares
+      .filter((rs) => shareAvailable(rs.status, rs.payable_at, now))
+      .reduce((sum, rs) => sum + rs.amount, 0);
+    const maturingBalance = callerShares
+      .filter((rs) => shareMaturing(rs.status, rs.payable_at, now))
       .reduce((sum, rs) => sum + rs.amount, 0);
 
     const pointsDeducted = this.redemptions
       .filter((r) => r.member_id === memberId && r.status !== "rejected")
       .reduce((sum, r) => sum + r.points_deducted, 0);
 
-    const liquidStanding = Math.max(0, totalAccrued - pointsDeducted);
+    const liquidStanding = availableShares - pointsDeducted;
 
     const result = callerShares.map((rs) => {
       const ev = this.events.find((e) => e.id === rs.value_event_id)!;
@@ -990,6 +1139,10 @@ class MockDataStore {
         total_accrued: totalAccrued,
         points_deducted: pointsDeducted,
         liquid_standing: liquidStanding,
+        share_status: rs.status as string,
+        share_payable_at: rs.payable_at,
+        share_available: shareAvailable(rs.status, rs.payable_at, now),
+        maturing_balance: maturingBalance,
       };
     });
 
@@ -1013,6 +1166,10 @@ class MockDataStore {
           total_accrued: totalAccrued,
           points_deducted: pointsDeducted,
           liquid_standing: liquidStanding,
+          share_status: "payable",
+          share_payable_at: null,
+          share_available: false,
+          maturing_balance: maturingBalance,
         });
       }
     }
@@ -1095,6 +1252,7 @@ class MockDataStore {
         created_at: event.created_at,
       },
       actor_name: actor?.full_name ?? null,
+      actor_email: actor?.email ?? null,
       approver_1_name: a1?.full_name ?? null,
       approver_2_name: a2?.full_name ?? null,
       approvals,
@@ -1184,13 +1342,18 @@ class MockDataStore {
       }));
   }
 
-  // RPC: request_redemption
-  requestRedemption(pointsDeducted: number, callerAuthId?: string) {
+  // RPC: request_redemption(request_amount, currency_code, payout_details)
+  requestRedemption(
+    requestAmount: number,
+    currencyCode?: string | null,
+    payoutDetails?: Record<string, unknown> | null,
+    callerAuthId?: string,
+  ) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
     if (!caller) throw new Error("Authentication required");
-    if (pointsDeducted <= 0)
-      throw new Error("Points to redeem must be greater than zero");
+    if (requestAmount == null || requestAmount <= 0)
+      throw new Error("The requested amount must be greater than zero");
 
     const rewards = this.getMyRewards(caller.id);
     const liquidStanding = rewards[0]?.liquid_standing ?? 0;
@@ -1200,17 +1363,25 @@ class MockDataStore {
     const minPoints = cashRule?.min_points ?? 0;
     const rate = cashRule?.conversion_rate ?? 1.0;
     const currency = (this.rules["currency_default"] as string) ?? "KES";
+    if (currencyCode && currencyCode.trim().toUpperCase() !== currency) {
+      throw new Error(
+        `Currency mismatch: payouts are issued in ${currency} only`,
+      );
+    }
+    if (payoutDetails != null && typeof payoutDetails !== "object") {
+      throw new Error("Payout details must be a JSON object");
+    }
 
-    if (pointsDeducted < minPoints)
+    if (requestAmount < minPoints)
       throw new Error(`Minimum redeemable points is ${minPoints}`);
-    if (pointsDeducted > liquidStanding)
-      throw new Error(`Insufficient liquid standing: ${liquidStanding}`);
+    if (requestAmount > liquidStanding)
+      throw new Error(`Insufficient available balance: ${liquidStanding}`);
 
-    const fiatValue = Math.round(pointsDeducted * rate * 10000) / 10000;
+    const fiatValue = Math.round(requestAmount * rate * 10000) / 10000;
     const req: MockRedemptionRequest = {
       id: safeUuid(),
       member_id: caller.member_id,
-      points_deducted: pointsDeducted,
+      points_deducted: requestAmount,
       fiat_value: fiatValue,
       currency,
       status: "pending",
@@ -1218,6 +1389,7 @@ class MockDataStore {
       decided_at: null,
       decided_by: null,
       decided_reason: null,
+      metadata: payoutDetails ?? {},
     };
 
     this.redemptions.unshift(req);
@@ -1226,7 +1398,8 @@ class MockDataStore {
     return {
       success: true as const,
       request_id: req.id,
-      points_deducted: pointsDeducted,
+      request_amount: requestAmount,
+      points_deducted: requestAmount,
       fiat_value: fiatValue,
       currency,
       status: "pending" as const,
@@ -1247,6 +1420,21 @@ class MockDataStore {
     }
     const req = this.redemptions.find((r) => r.id === requestId);
     if (!req) throw new Error("Redemption request not found");
+    // Same order as the live RPC (20261109000002): maker-checker, then terminal states.
+    if (req.member_id === caller.member_id) {
+      throw new Error(
+        "Another administrator must decide your own redemption request",
+      );
+    }
+    if (
+      (req.status === "processing" && status === "processing") ||
+      req.status === "paid" ||
+      req.status === "rejected"
+    ) {
+      throw new Error(
+        `Request ${req.id} is already in terminal state ${req.status}`,
+      );
+    }
 
     req.status = status;
     req.decided_at = new Date().toISOString();
@@ -1262,19 +1450,120 @@ class MockDataStore {
     };
   }
 
-  // RPC: create_invitation
+  // RPC: request_to_join_group (Phase 1b). Mirrors the live RPC's
+  // eligibility checks: active status, net-positive standing, non-admin
+  // group, and the per-group standing bar.
+  requestToJoinGroup(groupId: string, callerAuthId?: string) {
+    const authId = callerAuthId ?? this.currentUser?.id;
+    const caller = this.users.find((u) => u.id === authId);
+    if (!caller) throw new Error("Authentication required");
+
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    if (group.admin_only) {
+      throw new Error("This group is restricted to administrators");
+    }
+    const standing = this.calculateMemberStanding(caller.member_id);
+    if (caller.role !== "admin" && standing < 0) {
+      throw new Error("Group access requires net-positive standing");
+    }
+    if (
+      group.min_standing_score != null &&
+      standing < group.min_standing_score
+    ) {
+      throw new Error(
+        `Standing requirement for this group not met: ${group.min_standing_score}`,
+      );
+    }
+
+    const existing = this.groupMemberships.find(
+      (m) => m.group_id === groupId && m.member_id === caller.member_id,
+    );
+    if (existing) {
+      if (existing.status === "active") {
+        return {
+          success: true as const,
+          status: "active" as const,
+          already_member: true,
+        };
+      }
+      existing.status = "pending";
+      existing.decided_at = null;
+      existing.decided_by = null;
+      existing.decided_reason = null;
+      this.notify();
+      return {
+        success: true as const,
+        status: "pending" as const,
+        reopened: true,
+      };
+    }
+
+    this.groupMemberships.push({
+      id: safeUuid(),
+      group_id: groupId,
+      member_id: caller.member_id,
+      status: "pending",
+      created_at: new Date().toISOString(),
+      decided_at: null,
+      decided_by: null,
+      decided_reason: null,
+    });
+    this.notify();
+    return { success: true as const, status: "pending" as const };
+  }
+
+  // RPC: decide_group_membership (admin-only)
+  decideGroupMembership(
+    membershipId: string,
+    action: "approve" | "reject",
+    reason?: string | null,
+    callerAuthId?: string,
+  ) {
+    const authId = callerAuthId ?? this.currentUser?.id;
+    const caller = this.users.find((u) => u.id === authId);
+    if (!caller || caller.role !== "admin") {
+      throw new Error("Only administrators can manage group memberships");
+    }
+    const membership = this.groupMemberships.find((m) => m.id === membershipId);
+    if (!membership) throw new Error("Group membership not found");
+    if (membership.status === "active") {
+      throw new Error("Membership already approved");
+    }
+
+    membership.status = action === "approve" ? "active" : "rejected";
+    membership.decided_at = new Date().toISOString();
+    membership.decided_by = caller.member_id;
+    membership.decided_reason = reason ?? null;
+    this.notify();
+
+    return {
+      success: true as const,
+      membership_id: membership.id,
+      status: membership.status,
+    };
+  }
+
+  // RPC: create_invitation. Mirrors the live RPC contract exactly:
+  // the raw token is returned once and only its hash is ever stored.
   createInvitation(email: string, callerAuthId?: string) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
     if (!caller) throw new Error("Authentication required");
 
     const token = `inv-${safeUuid().slice(0, 8)}`;
+    const created_at = new Date().toISOString();
+    const expires_at = new Date(Date.now() + 7 * 86400000).toISOString();
     const newInv: MockInvitation = {
       id: safeUuid(),
       inviter_id: caller.member_id,
+      token_hash: safeUuid().replace(/-/g, "") + safeUuid().replace(/-/g, ""),
       email,
-      token,
-      created_at: new Date().toISOString(),
+      status: "pending",
+      created_at,
+      expires_at,
+      redeemed_by_auth_id: null,
+      redeemed_at: null,
     };
     this.invitations.unshift(newInv);
     this.notify();
@@ -1283,23 +1572,272 @@ class MockDataStore {
       success: true as const,
       token,
       invitation_id: newInv.id,
+      email,
+      expires_at,
     };
   }
 
-  // RPC: activate_member
-  activateMember(memberId: string, callerAuthId?: string) {
+  private requireAdmin(callerAuthId: string | undefined, message: string) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
-    if (!caller || caller.role !== "admin") {
-      throw new Error("Only administrators can activate members");
-    }
-    const member = this.users.find((u) => u.member_id === memberId);
-    if (!member) throw new Error("Member not found");
-    this.notify();
+    if (!caller || !this.isAdmin(caller.id)) throw new Error(message);
+    return caller;
+  }
 
+  private setStatus(
+    memberId: string,
+    from: MemberStatus,
+    to: MemberStatus,
+    reason: string,
+    decidedBy: string,
+    at: Date,
+  ) {
+    this.memberStatuses.set(memberId, to);
+    this.statusHistory.push({
+      member_id: memberId,
+      from_status: from,
+      to_status: to,
+      reason,
+      decided_by: decidedBy,
+      decided_at: at.toISOString(),
+    });
+  }
+
+  /** Voids the member's unmatured accrued/reinstated shares (suspend, revoke). */
+  private voidUnmatured(
+    memberId: string,
+    cause: string,
+    changedBy: string,
+    at: Date,
+  ) {
+    let count = 0;
+    let units = 0;
+    this.rewardShares = this.rewardShares.map((share) => {
+      if (
+        share.recipient_id !== memberId ||
+        (share.status !== "accrued" && share.status !== "reinstated") ||
+        share.payable_at === null ||
+        new Date(share.payable_at).getTime() <= at.getTime()
+      )
+        return share;
+      count++;
+      units += Math.round(share.amount * 10_000);
+      this.shareStatusLog.push({
+        reward_share_id: share.id,
+        from_status: share.status,
+        to_status: "voided",
+        cause,
+        changed_by: changedBy,
+        changed_at: at.toISOString(),
+      });
+      return { ...share, status: "voided" };
+    });
+    return { voided_shares: count, voided_amount: units / 10_000 };
+  }
+
+  // RPC: activate_member (pending → active only)
+  activateMember(memberId: string, callerAuthId?: string) {
+    const caller = this.requireAdmin(
+      callerAuthId,
+      "Only administrators can activate members",
+    );
+    const status = this.memberStatus(memberId);
+    if (!status) throw new Error("Member not found");
+    if (status !== "pending")
+      throw new Error(
+        `Only pending members can be activated (status: ${status})`,
+      );
+    this.setStatus(
+      memberId,
+      "pending",
+      "active",
+      "activated",
+      caller.member_id,
+      new Date(),
+    );
+    this.notify();
+    return { success: true as const, member_id: memberId };
+  }
+
+  // RPC: suspend_member(p_member_id, p_reason)
+  suspendMember(memberId: string, reason: string, callerAuthId?: string) {
+    const caller = this.requireAdmin(
+      callerAuthId,
+      "Not authorized: only administrators can suspend members",
+    );
+    if (!reason || reason.trim().length < 10)
+      throw new Error("A reason of at least 10 characters is required");
+    const status = this.memberStatus(memberId);
+    if (!status) throw new Error("Member not found");
+    if (status !== "active")
+      throw new Error(
+        `Only active members can be suspended (status: ${status})`,
+      );
+    const at = new Date();
+    this.setStatus(
+      memberId,
+      "active",
+      "suspended",
+      reason.trim(),
+      caller.member_id,
+      at,
+    );
+    const voided = this.voidUnmatured(
+      memberId,
+      "member_suspended",
+      caller.member_id,
+      at,
+    );
+    this.notify();
     return {
       success: true as const,
       member_id: memberId,
+      status: "suspended",
+      decided_by: caller.member_id,
+      anchored_sanction_id: null,
+      ...voided,
+    };
+  }
+
+  // RPC: revoke_member(p_member_id, p_reason)
+  revokeMember(memberId: string, reason: string, callerAuthId?: string) {
+    const caller = this.requireAdmin(
+      callerAuthId,
+      "Not authorized: only administrators can revoke members",
+    );
+    if (memberId === caller.member_id)
+      throw new Error("You cannot revoke your own membership");
+    if (!reason || reason.trim().length < 10)
+      throw new Error("A reason of at least 10 characters is required");
+    const status = this.memberStatus(memberId);
+    if (!status) throw new Error("Member not found");
+    if (status === "revoked") throw new Error("Member is already revoked");
+    if (status === "pending")
+      throw new Error(
+        "Pending members cannot be revoked; they can be left to expire",
+      );
+    const target = this.users.find((u) => u.member_id === memberId);
+    if (target && this.isAdmin(target.id))
+      throw new Error(
+        "Member holds a live admin role; use revoke_admin before revoking membership",
+      );
+    const at = new Date();
+    this.setStatus(
+      memberId,
+      status,
+      "revoked",
+      reason.trim(),
+      caller.member_id,
+      at,
+    );
+    const voided = this.voidUnmatured(
+      memberId,
+      "member_revoked",
+      caller.member_id,
+      at,
+    );
+    this.notify();
+    return {
+      success: true as const,
+      member_id: memberId,
+      status: "revoked",
+      decided_by: caller.member_id,
+      ...voided,
+    };
+  }
+
+  // RPC: reactivate_member(p_member_id, p_note, p_reinstate_shares DEFAULT false)
+  reactivateMember(
+    memberId: string,
+    note: string,
+    reinstateShares: boolean | null = false,
+    callerAuthId?: string,
+  ) {
+    const caller = this.requireAdmin(
+      callerAuthId,
+      "Not authorized: only administrators can reactivate members",
+    );
+    if (!note || note.trim().length < 10)
+      throw new Error("A note of at least 10 characters is required");
+    if (reinstateShares === null || typeof reinstateShares !== "boolean")
+      throw new Error(
+        "Say whether the shares voided by the suspension are reinstated",
+      );
+    const status = this.memberStatus(memberId);
+    if (!status) throw new Error("Member not found");
+    if (status !== "suspended")
+      throw new Error(
+        `Only suspended members can be reactivated (status: ${status})`,
+      );
+    if (
+      this.statusHistory.some(
+        (h) =>
+          h.member_id === memberId &&
+          h.to_status === "suspended" &&
+          h.decided_by === caller.member_id,
+      )
+    )
+      throw new Error(
+        "Distinct decider: the admin who suspended this member cannot reactivate them",
+      );
+
+    const at = new Date();
+    this.setStatus(
+      memberId,
+      "suspended",
+      "active",
+      note.trim(),
+      caller.member_id,
+      at,
+    );
+
+    let count = 0;
+    let units = 0;
+    if (reinstateShares) {
+      // Only what this suspension voided: at suspension or minted voided while
+      // suspended. Earlier voids stay decided.
+      const suspendedAt = Math.max(
+        ...this.statusHistory
+          .filter(
+            (h) => h.member_id === memberId && h.to_status === "suspended",
+          )
+          .map((h) => new Date(h.decided_at).getTime()),
+      );
+      const lastVoid = (shareId: string) => {
+        const logs = this.shareStatusLog.filter(
+          (l) => l.reward_share_id === shareId && l.to_status === "voided",
+        );
+        const last = logs[logs.length - 1];
+        return last ? new Date(last.changed_at).getTime() : -Infinity;
+      };
+      this.rewardShares = this.rewardShares.map((share) => {
+        if (
+          share.recipient_id !== memberId ||
+          share.status !== "voided" ||
+          lastVoid(share.id) < suspendedAt
+        )
+          return share;
+        count++;
+        units += Math.round(share.amount * 10_000);
+        this.shareStatusLog.push({
+          reward_share_id: share.id,
+          from_status: "voided",
+          to_status: "reinstated",
+          cause: "reinstated_on_reactivation",
+          changed_by: caller.member_id,
+          changed_at: at.toISOString(),
+        });
+        return { ...share, status: "reinstated" };
+      });
+    }
+    this.notify();
+    return {
+      success: true as const,
+      member_id: memberId,
+      status: "active",
+      decided_by: caller.member_id,
+      reinstated_shares: count,
+      reinstated_amount: units / 10_000,
     };
   }
 
@@ -1318,25 +1856,122 @@ class MockDataStore {
     return { success: true, key, value, updated_by: caller.member_id };
   }
 
-  // Simulating external ERPNext submission (CRM proxy)
+  /**
+   * Mutable staging insert into opportunity_tracker (AGENTS.md §5.6).
+   * Members stage their own rows; admins may stage for anyone. Validation
+   * mirrors the writer contract: authorized MVP options only, real co-
+   * referrer member ids only.
+   */
+  insertOpportunity(row: Record<string, unknown>, callerAuthId?: string) {
+    const authId = callerAuthId ?? this.currentUser?.id;
+    const caller = this.users.find((u) => u.id === authId);
+    if (!caller) throw new Error("Authentication required");
+
+    const rowMemberId =
+      row["member_id"] == null ? null : String(row["member_id"]);
+    if (
+      rowMemberId &&
+      rowMemberId !== caller.member_id &&
+      caller.role !== "admin"
+    ) {
+      throw new Error("Members may only stage their own opportunities");
+    }
+
+    const option = String(row["opportunity_type"] ?? "");
+    if (!(
+      option === "A" ||
+      option === "B" ||
+      option === "D" ||
+      option === "E"
+    )) {
+      throw new Error("Option must be one of A, B, D or E.");
+    }
+    const title = String(row["title"] ?? "").trim();
+    if (title.length < 3 || title.length > 200) {
+      throw new Error("Opportunity name must be 3-200 characters.");
+    }
+
+    const estimated =
+      row["estimated_value"] == null ? null : Number(row["estimated_value"]);
+    if (estimated != null && (!Number.isFinite(estimated) || estimated <= 0)) {
+      throw new Error("Estimated value must be a positive number.");
+    }
+
+    const referrerIds = Array.isArray(row["referred_by_contact_ids"])
+      ? (row["referred_by_contact_ids"] as unknown[]).map(String)
+      : [];
+    for (const referrerId of referrerIds) {
+      if (!this.users.some((u) => u.member_id === referrerId)) {
+        throw new Error("A co-referrer is not a network member.");
+      }
+    }
+
+    const opportunity: MockOpportunity = {
+      id: safeUuid(),
+      member_id: rowMemberId ?? caller.member_id,
+      opportunity_type: option as MockOpportunity["opportunity_type"],
+      title,
+      estimated_value: estimated,
+      currency: row["currency"] == null ? null : String(row["currency"]),
+      notes: row["notes"] == null ? null : String(row["notes"]).slice(0, 2000),
+      referred_by_contact_ids: referrerIds,
+      status: String(row["status"] ?? "Submitted"),
+      // Populated later by the pipeline-status webhook (reconciliation),
+      // exactly like the live column — CRM references are NOT written here
+      // at submission time.
+      erpnext_lead_id:
+        row["erpnext_lead_id"] == null ? null : String(row["erpnext_lead_id"]),
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    this.opportunities.unshift(opportunity);
+    this.notify();
+    return { ...opportunity };
+  }
+
+  // Simulating external ERPNext submission (CRM proxy). Persistence lives in
+  // opportunity_tracker (insertOpportunity) — this passthrough only stamps the
+  // CRM response, exactly like the submit-opportunity Edge Function.
   submitOpportunity(body: Record<string, unknown>, callerAuthId?: string) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);
     if (!caller) throw new Error("Authentication required");
 
-    const opportunityName = String(body["opportunity_name"] ?? "Deal");
-    const ref = `OPP-${Date.now().toString().slice(-4)}`;
+    const opportunityName = String(body["opportunity_name"] ?? "").trim();
+    if (opportunityName.length < 3 || opportunityName.length > 200) {
+      throw new Error("opportunity_name is required (3-200 characters).");
+    }
+    const option = String(body["opportunity_type"] ?? "");
+    if (!(
+      option === "A" ||
+      option === "B" ||
+      option === "D" ||
+      option === "E"
+    )) {
+      throw new Error("Option must be one of A, B, D or E.");
+    }
+    const referrers = Array.isArray(body["referred_by_contact_ids"])
+      ? (body["referred_by_contact_ids"] as unknown[]).map(String)
+      : [];
+    for (const referrer of referrers) {
+      if (!this.users.some((u) => u.member_id === referrer)) {
+        throw new Error("referred_by_contact_ids contains a non-member id.");
+      }
+    }
+
+    const ref = `OPP-${Date.now().toString().slice(-6)}`;
 
     return {
-      success: true,
+      success: true as const,
       crm_reference: ref,
       submitted_by: caller.member_id,
       submitted_at: new Date().toISOString(),
       pipeline: "ERPNext (Mock)",
-      ledger_written: false,
+      ledger_written: false as const,
     };
   }
 }
 
 // Singleton store instance
-export const mockStore = new MockDataStore();
+// Pure: dropped from live builds together with the mock client (Phase 6).
+export const mockStore = /* @__PURE__ */ new MockDataStore();

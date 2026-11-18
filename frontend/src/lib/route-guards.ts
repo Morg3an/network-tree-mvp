@@ -1,5 +1,6 @@
 // frontend/src/lib/route-guards.ts
 import { redirect } from "@tanstack/react-router";
+import { gatewayEnabled, gatewayRequest } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
 /**
@@ -32,10 +33,30 @@ export async function requireAuth(): Promise<void> {
  * admin role (via the is_admin() SECURITY DEFINER RPC). Non-admins land on
  * the dashboard — never expose admin panel existence to unauthorized users.
  */
+/** GET /v1/me, or null when it fails (the guard then redirects). */
+async function gatewayMe(): Promise<{
+  member: { status?: string } | null;
+  is_admin: boolean;
+} | null> {
+  try {
+    return await gatewayRequest("/me");
+  } catch {
+    return null;
+  }
+}
+
 export async function requireAdmin(): Promise<void> {
   if (typeof window === "undefined") return;
 
   await requireAuth();
+
+  if (gatewayEnabled()) {
+    const me = await gatewayMe();
+    if (me?.is_admin !== true) {
+      throw redirect({ to: "/dashboard", replace: true });
+    }
+    return;
+  }
 
   const { data, error } = await supabase.rpc("is_admin");
   if (error || !data) {
@@ -56,6 +77,14 @@ export async function verifyUserForConfirm(): Promise<void> {
   const { data } = await supabase.auth.getSession();
   const userId = data.session?.user.id;
   if (!userId) return; // requireAuth already redirected
+
+  if (gatewayEnabled()) {
+    const me = await gatewayMe();
+    if (me?.member?.status !== "active") {
+      throw redirect({ to: "/settings", replace: true });
+    }
+    return;
+  }
 
   const { data: member } = await supabase
     .from("member")

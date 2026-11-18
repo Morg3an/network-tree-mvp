@@ -53,6 +53,7 @@ class MockQueryBuilder {
   private orderAsc: boolean = true;
   private limitCount: number | null = null;
   private offsetCount: number = 0;
+  private insertedRows: MockRow[] | null = null;
 
   constructor(tableName: string) {
     this.tableName = tableName;
@@ -137,7 +138,29 @@ class MockQueryBuilder {
     return this;
   }
 
+  /**
+   * Mutable staging inserts only (opportunity_tracker, AGENTS.md §5.6).
+   * Ledger tables never accept client-side inserts here: value_event rows are
+   * created exclusively through the simulated admin/webhook paths.
+   */
+  insert(values: MockRow | MockRow[]) {
+    const pending = Array.isArray(values) ? values : [values];
+    if (this.tableName !== "opportunity_tracker") {
+      throw new Error(
+        `Mock insert into "${this.tableName}" is not implemented.`,
+      );
+    }
+    this.insertedRows = pending.map(
+      (row) => mockStore.insertOpportunity(row) as unknown as MockRow,
+    );
+    return this.select();
+  }
+
   private resolveData(): { rows: MockRow[]; count: number } {
+    if (this.insertedRows) {
+      return { rows: this.insertedRows, count: this.insertedRows.length };
+    }
+
     let rows: MockRow[] = [];
     const curAuthId = mockStore.currentUser?.id;
     const curMemberId = mockStore.currentUser?.member_id;
@@ -148,7 +171,7 @@ class MockQueryBuilder {
           id: u.member_id,
           auth_id: u.id,
           standing_score: mockStore.calculateMemberStanding(u.member_id),
-          status: "active",
+          status: mockStore.memberStatus(u.member_id) ?? "active",
           metadata: {
             full_name: u.full_name,
             email: u.email,
@@ -191,8 +214,38 @@ class MockQueryBuilder {
           recipient_id: rs.recipient_id,
           level: rs.level,
           amount: rs.amount,
+          status: rs.status,
+          payable_at: rs.payable_at,
           created_at: rs.created_at,
         }));
+        break;
+
+      case "group":
+        rows = mockStore.groups.map((g) => ({
+          id: g.id,
+          name: g.name,
+          description: g.description,
+          admin_only: g.admin_only,
+          min_standing_score: g.min_standing_score,
+          created_at: g.created_at,
+        }));
+        break;
+
+      case "group_membership":
+        rows = mockStore.groupMemberships
+          .filter(
+            (m) => mockStore.isAdmin(curAuthId) || m.member_id === curMemberId,
+          )
+          .map((m) => ({
+            id: m.id,
+            group_id: m.group_id,
+            member_id: m.member_id,
+            status: m.status,
+            created_at: m.created_at,
+            decided_at: m.decided_at,
+            decided_by: m.decided_by,
+            decided_reason: m.decided_reason,
+          }));
         break;
 
       case "my_rewards":
@@ -200,10 +253,14 @@ class MockQueryBuilder {
         break;
 
       case "rule_config":
+        // Includes synthetic id/created_at — the live table (migration
+        // 20261007000000) has them, so the projection must carry them too.
         rows = Object.entries(mockStore.rules).map(([key, value]) => ({
+          id: `rule-${key}`,
           key,
           value,
           is_active: true,
+          created_at: new Date(0).toISOString(),
         }));
         break;
 
@@ -223,6 +280,7 @@ class MockQueryBuilder {
             decided_at: r.decided_at,
             decided_by: r.decided_by,
             decided_reason: r.decided_reason,
+            metadata: r.metadata,
           }));
         break;
 
@@ -242,6 +300,8 @@ class MockQueryBuilder {
         break;
 
       case "invitation":
+        // Columns mirror the live PostgreSQL invitation table 1:1 so toggling
+        // VITE_USE_MOCK_DATA never changes component behavior.
         rows = mockStore.invitations
           .filter(
             (inv) =>
@@ -250,14 +310,50 @@ class MockQueryBuilder {
           .map((inv) => ({
             id: inv.id,
             inviter_id: inv.inviter_id,
+            token_hash: inv.token_hash,
             email: inv.email,
-            status: "pending",
+            status: inv.status,
             created_at: inv.created_at,
-            expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+            expires_at: inv.expires_at,
+            redeemed_by_auth_id: inv.redeemed_by_auth_id,
+            redeemed_at: inv.redeemed_at,
+          }));
+        break;
+
+      case "opportunity_tracker":
+        // RLS matrix (AGENTS.md §5.2): admins read all, members only their
+        // own staging rows. Columns mirror the live PostgreSQL schema
+        // (migration 20261026000001) 1:1 so toggling VITE_USE_MOCK_DATA
+        // never changes component behavior.
+        rows = mockStore.opportunities
+          .filter(
+            (o) => mockStore.isAdmin(curAuthId) || o.member_id === curMemberId,
+          )
+          .map((o) => ({
+            id: o.id,
+            member_id: o.member_id,
+            opportunity_type: o.opportunity_type,
+            title: o.title,
+            estimated_value: o.estimated_value,
+            currency: o.currency,
+            notes: o.notes,
+            referred_by_contact_ids: o.referred_by_contact_ids,
+            status: o.status,
+            erpnext_lead_id: o.erpnext_lead_id,
+            created_at: o.created_at,
+            updated_at: o.updated_at,
           }));
         break;
 
       case "status_history":
+        // status_history_select_own + status_history_select_admin
+        rows = mockStore.statusHistory
+          .filter(
+            (h) => mockStore.isAdmin(curAuthId) || h.member_id === curMemberId,
+          )
+          .map((h, index) => ({ id: `status-history-${index}`, ...h }));
+        break;
+
       case "joining_edge":
       case "backing":
       default:
@@ -435,17 +531,10 @@ export class MockSupabaseClient {
         case "get_dashboard_summary":
           return { data: mockStore.getDashboardSummary(), error: null };
 
-        case "admin_propose_value_event":
-          return {
-            data: mockStore.adminProposeValueEvent(
-              args?.["p_actor_id"] as string,
-              Number(args?.["p_amount"]),
-              args?.["p_reference"] as string | undefined,
-              args?.["p_description"] as string | undefined,
-              args?.["p_currency"] as string | undefined,
-            ),
-            error: null,
-          };
+        // AGENTS.md §3: no mock RPC may write the ledger. Opportunities are
+        // staged via opportunity_tracker inserts + the submit-opportunity
+        // passthrough; value events arise only from the webhook simulation
+        // (emitMockWebhook) and are then dual-signed via confirm_value_event.
 
         case "confirm_value_event":
           return {
@@ -483,10 +572,29 @@ export class MockSupabaseClient {
             error: null,
           };
 
+        case "request_to_join_group":
+          return {
+            data: mockStore.requestToJoinGroup(args?.["p_group_id"] as string),
+            error: null,
+          };
+
+        case "decide_group_membership":
+          return {
+            data: mockStore.decideGroupMembership(
+              args?.["p_membership_id"] as string,
+              args?.["p_action"] as "approve" | "reject",
+              args?.["p_reason"] as string | undefined,
+            ),
+            error: null,
+          };
+
         case "request_redemption":
           return {
             data: mockStore.requestRedemption(
-              Number(args?.["p_points_deducted"]),
+              Number(args?.["request_amount"]),
+              args?.["currency_code"] as string | null | undefined,
+              args?.["payout_details"] as
+                Record<string, unknown> | null | undefined,
             ),
             error: null,
           };
@@ -536,9 +644,37 @@ export class MockSupabaseClient {
           return { data: [], error: null };
 
         case "suspend_member":
+          return {
+            data: mockStore.suspendMember(
+              args?.["p_member_id"] as string,
+              args?.["p_reason"] as string,
+            ),
+            error: null,
+          };
+
         case "reactivate_member":
-        case "decide_sanction":
+          return {
+            data: mockStore.reactivateMember(
+              args?.["p_member_id"] as string,
+              args?.["p_note"] as string,
+              // DEFAULT false when omitted; an explicit null is refused (22023).
+              args && "p_reinstate_shares" in args
+                ? (args["p_reinstate_shares"] as boolean | null)
+                : false,
+            ),
+            error: null,
+          };
+
         case "revoke_member":
+          return {
+            data: mockStore.revokeMember(
+              args?.["p_member_id"] as string,
+              args?.["p_reason"] as string,
+            ),
+            error: null,
+          };
+
+        case "decide_sanction":
           return { data: { success: true }, error: null };
 
         case "update_rule_config":
@@ -578,4 +714,6 @@ export class MockSupabaseClient {
   };
 }
 
-export const mockSupabase = new MockSupabaseClient();
+// Pure: a live build (no dev tooling) never reads it, so the bundler drops
+// the whole mock client and engine (Phase 6, AGENTS.md §7.6).
+export const mockSupabase = /* @__PURE__ */ new MockSupabaseClient();
