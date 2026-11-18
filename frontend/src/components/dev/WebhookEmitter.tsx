@@ -1,12 +1,11 @@
 // frontend/src/components/dev/WebhookEmitter.tsx
 //
-// Dev-only panel: simulates an ERPNext webhook firing against the local
-// stack so new value events can be pushed into the UI state without
-// touching the CRM. It never renders outside development builds
-// (import.meta.env.DEV is a build-time constant), and it only calls the
-// real local erpnext-webhook function when VITE_ERPNEXT_WEBHOOK_SECRET is
-// configured — otherwise it simulates locally in UI state only, so the
-// secret is never hard-coded or shipped.
+// Dev-only panel: simulates an ERPNext webhook in mock mode, so new value
+// events can be pushed into the mock UI state without touching the CRM. It
+// never renders outside development builds (import.meta.env.DEV is a
+// build-time constant). Since Phase 6 it has no live path: the Edge Function
+// it used to call is gone, and the gateway's webhook route only accepts
+// Frappe-signed deliveries (AGENTS.md §8, "signed webhook smoke").
 
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Radio, Loader2 } from "lucide-react";
@@ -15,15 +14,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SUPABASE_URL } from "@/lib/supabase";
 import { useActiveRules } from "@/hooks/use-member";
 import { useMockSupabase } from "@/context/MockSupabaseProvider";
 import { mockStore } from "@/lib/mock-data-engine";
-
-const WEBHOOK_SECRET =
-  (
-    import.meta.env["VITE_ERPNEXT_WEBHOOK_SECRET"] as string | undefined
-  )?.trim() ?? "";
 
 export function WebhookEmitter() {
   const { isMockMode, resetMockState } = useMockSupabase();
@@ -36,22 +29,12 @@ export function WebhookEmitter() {
   const [actorId, setActorId] = useState("");
   const [dealRef, setDealRef] = useState("DEAL-DEV-001");
   const [amount, setAmount] = useState("5000");
-  const [contactId, setContactId] = useState("");
+  const [trackerId, setTrackerId] = useState("");
   const [lastResult, setLastResult] = useState<string>("");
 
   const emit = async () => {
     setSending(true);
     setLastResult("");
-    const doc = {
-      doctype: "Opportunity",
-      name: dealRef,
-      status: "Closed Won",
-      amount: Number(amount) || 0,
-      currency: currencyDefault,
-      ...(contactId ? { contact_id: contactId } : {}),
-      ...(actorId ? { member_id: actorId } : {}),
-    };
-
     try {
       if (isMockMode) {
         const event = mockStore.emitMockWebhook(
@@ -59,6 +42,7 @@ export function WebhookEmitter() {
           Number(amount),
           dealRef,
           currencyDefault,
+          trackerId || undefined,
         );
         setLastResult(
           JSON.stringify({ simulated: true, event_id: event.id }, null, 2),
@@ -69,50 +53,12 @@ export function WebhookEmitter() {
         await queryClient.invalidateQueries();
         return;
       }
-      if (!WEBHOOK_SECRET) {
-        // Local simulation: no secret configured — the event is pushed as
-        // dev UI state only (this toast/log), nothing hits the ledger.
-        setLastResult(
-          "Simulated locally (set VITE_ERPNEXT_WEBHOOK_SECRET to hit the real local function).",
-        );
-        toast.info("Simulated ERPNext Webhook", {
-          description: `Deal ${dealRef} (${amount} ${currencyDefault}) simulated locally.`,
-        });
-        await queryClient.invalidateQueries();
-        return;
-      }
-
-      const resp = await fetch(`${SUPABASE_URL}/functions/v1/erpnext-webhook`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-erpnext-webhook-secret": WEBHOOK_SECRET,
-        },
-        body: JSON.stringify({ doc }),
+      setLastResult(
+        "Live mode: this panel only simulates in mock mode. Send a Frappe-signed delivery to POST /v1/webhooks/erpnext/opportunity instead.",
+      );
+      toast.info("Mock mode only", {
+        description: "Switch to mock mode to simulate an ERPNext webhook.",
       });
-      const body = await resp.json();
-      setLastResult(JSON.stringify(body, null, 2));
-      if (resp.ok) {
-        toast.success(
-          body.duplicate ? "Webhook Emitted (Duplicate)" : "Webhook Emitted",
-          {
-            description: body.duplicate
-              ? "Event is an idempotent duplicate."
-              : "Value event recorded and queued for admin sign-off.",
-          },
-        );
-        await queryClient.invalidateQueries({ queryKey: ["value-events"] });
-        await queryClient.invalidateQueries({
-          queryKey: ["admin-system-events"],
-        });
-        await queryClient.invalidateQueries({ queryKey: ["my-rewards"] });
-        await queryClient.invalidateQueries({ queryKey: ["current-member"] });
-        await queryClient.invalidateQueries({ queryKey: ["network"] });
-      } else {
-        toast.error("Webhook Rejected", {
-          description: `${body.error ?? resp.status}`,
-        });
-      }
     } catch (err) {
       toast.error("Webhook Failed", {
         description:
@@ -153,16 +99,16 @@ export function WebhookEmitter() {
                 onChange={(e) => setActorId(e.target.value)}
               />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="dev-contact" className="text-xs">
-                ERPNext contact ID (optional)
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="dev-tracker" className="text-xs">
+                Opportunity tracker ID (optional: freezes its co-referrers)
               </Label>
               <Input
-                id="dev-contact"
+                id="dev-tracker"
                 className="h-8 text-xs"
-                placeholder="CONT-0001"
-                value={contactId}
-                onChange={(e) => setContactId(e.target.value)}
+                placeholder="tracker uuid"
+                value={trackerId}
+                onChange={(e) => setTrackerId(e.target.value)}
               />
             </div>
             <div className="space-y-1">

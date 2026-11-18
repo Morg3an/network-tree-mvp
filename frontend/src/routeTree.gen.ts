@@ -13,9 +13,15 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as ConfirmEventRouteImport } from './routes/confirm-event'
 import { Route as DashboardRouteImport } from './routes/dashboard'
+import { Route as GlobalNetworkRouteImport } from './routes/global-network'
+import { Route as GroupsRouteImport } from './routes/groups'
 import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as JoinRouteImport } from './routes/join'
 import { Route as MembersRouteImport } from './routes/members'
+import { Route as MyNetworkRouteImport } from './routes/my-network'
+import { Route as NetworkGraphRouteImport } from './routes/network-graph'
+import { Route as ProposeEventRouteImport } from './routes/propose-event'
+import { Route as RewardsRouteImport } from './routes/rewards'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ValueEventsRouteImport } from './routes/value-events'
 
@@ -39,6 +45,16 @@ const DashboardRoute = DashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GlobalNetworkRoute = GlobalNetworkRouteImport.update({
+  id: '/global-network',
+  path: '/global-network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GroupsRoute = GroupsRouteImport.update({
+  id: '/groups',
+  path: '/groups',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const InvitationsRoute = InvitationsRouteImport.update({
   id: '/invitations',
   path: '/invitations',
@@ -52,6 +68,26 @@ const JoinRoute = JoinRouteImport.update({
 const MembersRoute = MembersRouteImport.update({
   id: '/members',
   path: '/members',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MyNetworkRoute = MyNetworkRouteImport.update({
+  id: '/my-network',
+  path: '/my-network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NetworkGraphRoute = NetworkGraphRouteImport.update({
+  id: '/network-graph',
+  path: '/network-graph',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProposeEventRoute = ProposeEventRouteImport.update({
+  id: '/propose-event',
+  path: '/propose-event',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RewardsRoute = RewardsRouteImport.update({
+  id: '/rewards',
+  path: '/rewards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -70,9 +106,15 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRoute
   '/confirm-event': typeof ConfirmEventRoute
   '/dashboard': typeof DashboardRoute
+  '/global-network': typeof GlobalNetworkRoute
+  '/groups': typeof GroupsRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
   '/members': typeof MembersRoute
+  '/my-network': typeof MyNetworkRoute
+  '/network-graph': typeof NetworkGraphRoute
+  '/propose-event': typeof ProposeEventRoute
+  '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -81,9 +123,15 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRoute
   '/confirm-event': typeof ConfirmEventRoute
   '/dashboard': typeof DashboardRoute
+  '/global-network': typeof GlobalNetworkRoute
+  '/groups': typeof GroupsRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
   '/members': typeof MembersRoute
+  '/my-network': typeof MyNetworkRoute
+  '/network-graph': typeof NetworkGraphRoute
+  '/propose-event': typeof ProposeEventRoute
+  '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -93,9 +141,15 @@ export interface FileRoutesById {
   '/auth': typeof AuthRoute
   '/confirm-event': typeof ConfirmEventRoute
   '/dashboard': typeof DashboardRoute
+  '/global-network': typeof GlobalNetworkRoute
+  '/groups': typeof GroupsRoute
   '/invitations': typeof InvitationsRoute
   '/join': typeof JoinRoute
   '/members': typeof MembersRoute
+  '/my-network': typeof MyNetworkRoute
+  '/network-graph': typeof NetworkGraphRoute
+  '/propose-event': typeof ProposeEventRoute
+  '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
   '/value-events': typeof ValueEventsRoute
 }
@@ -106,9 +160,15 @@ export interface FileRouteTypes {
     | '/auth'
     | '/confirm-event'
     | '/dashboard'
+    | '/global-network'
+    | '/groups'
     | '/invitations'
     | '/join'
     | '/members'
+    | '/my-network'
+    | '/network-graph'
+    | '/propose-event'
+    | '/rewards'
     | '/settings'
     | '/value-events'
   fileRoutesByTo: FileRoutesByTo
@@ -117,9 +177,15 @@ export interface FileRouteTypes {
     | '/auth'
     | '/confirm-event'
     | '/dashboard'
+    | '/global-network'
+    | '/groups'
     | '/invitations'
     | '/join'
     | '/members'
+    | '/my-network'
+    | '/network-graph'
+    | '/propose-event'
+    | '/rewards'
     | '/settings'
     | '/value-events'
   id:
@@ -128,9 +194,15 @@ export interface FileRouteTypes {
     | '/auth'
     | '/confirm-event'
     | '/dashboard'
+    | '/global-network'
+    | '/groups'
     | '/invitations'
     | '/join'
     | '/members'
+    | '/my-network'
+    | '/network-graph'
+    | '/propose-event'
+    | '/rewards'
     | '/settings'
     | '/value-events'
   fileRoutesById: FileRoutesById
@@ -140,9 +212,15 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRoute
   ConfirmEventRoute: typeof ConfirmEventRoute
   DashboardRoute: typeof DashboardRoute
+  GlobalNetworkRoute: typeof GlobalNetworkRoute
+  GroupsRoute: typeof GroupsRoute
   InvitationsRoute: typeof InvitationsRoute
   JoinRoute: typeof JoinRoute
   MembersRoute: typeof MembersRoute
+  MyNetworkRoute: typeof MyNetworkRoute
+  NetworkGraphRoute: typeof NetworkGraphRoute
+  ProposeEventRoute: typeof ProposeEventRoute
+  RewardsRoute: typeof RewardsRoute
   SettingsRoute: typeof SettingsRoute
   ValueEventsRoute: typeof ValueEventsRoute
 }
@@ -177,6 +255,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/global-network': {
+      id: '/global-network'
+      path: '/global-network'
+      fullPath: '/global-network'
+      preLoaderRoute: typeof GlobalNetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/groups': {
+      id: '/groups'
+      path: '/groups'
+      fullPath: '/groups'
+      preLoaderRoute: typeof GroupsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/invitations': {
       id: '/invitations'
       path: '/invitations'
@@ -196,6 +288,34 @@ declare module '@tanstack/react-router' {
       path: '/members'
       fullPath: '/members'
       preLoaderRoute: typeof MembersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/my-network': {
+      id: '/my-network'
+      path: '/my-network'
+      fullPath: '/my-network'
+      preLoaderRoute: typeof MyNetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/network-graph': {
+      id: '/network-graph'
+      path: '/network-graph'
+      fullPath: '/network-graph'
+      preLoaderRoute: typeof NetworkGraphRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/propose-event': {
+      id: '/propose-event'
+      path: '/propose-event'
+      fullPath: '/propose-event'
+      preLoaderRoute: typeof ProposeEventRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rewards': {
+      id: '/rewards'
+      path: '/rewards'
+      fullPath: '/rewards'
+      preLoaderRoute: typeof RewardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -220,9 +340,15 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRoute,
   ConfirmEventRoute: ConfirmEventRoute,
   DashboardRoute: DashboardRoute,
+  GlobalNetworkRoute: GlobalNetworkRoute,
+  GroupsRoute: GroupsRoute,
   InvitationsRoute: InvitationsRoute,
   JoinRoute: JoinRoute,
   MembersRoute: MembersRoute,
+  MyNetworkRoute: MyNetworkRoute,
+  NetworkGraphRoute: NetworkGraphRoute,
+  ProposeEventRoute: ProposeEventRoute,
+  RewardsRoute: RewardsRoute,
   SettingsRoute: SettingsRoute,
   ValueEventsRoute: ValueEventsRoute,
 }

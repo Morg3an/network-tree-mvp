@@ -19,6 +19,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/hooks/use-auth";
+import { DEV_TOOLS_ENABLED } from "@/lib/dev-tools";
+import { DemoQuickLogins } from "@/components/dev/DemoQuickLogins";
 
 export const Route = createFileRoute("/auth")({
   head: () => ({
@@ -159,100 +161,107 @@ function AuthPage() {
               </p>
             </div>
           ) : (
-            <Tabs defaultValue="password" className="w-full">
-              <TabsList className="grid w-full grid-cols-2 mb-4">
-                <TabsTrigger value="password">Password</TabsTrigger>
-                <TabsTrigger value="magic">Magic Link</TabsTrigger>
-              </TabsList>
+            <>
+              <Tabs defaultValue="password" className="w-full">
+                <TabsList className="grid w-full grid-cols-2 mb-4">
+                  <TabsTrigger value="password">Password</TabsTrigger>
+                  <TabsTrigger value="magic">Magic Link</TabsTrigger>
+                </TabsList>
 
-              {/* Password Login Tab (Testing & Admins) */}
-              <TabsContent value="password">
-                <form onSubmit={handlePasswordSubmit} className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="password-email">Email</Label>
-                    <Input
-                      id="password-email"
-                      type="email"
-                      autoComplete="email"
-                      placeholder="admin1@networktree.io"
-                      value={passwordEmail}
-                      onChange={(e) => setPasswordEmail(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="password-input">Password</Label>
-                    <Input
-                      id="password-input"
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder="••••••••"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <Button
-                    type="submit"
-                    className="w-full"
-                    disabled={passwordSubmitting}
-                  >
-                    {passwordSubmitting ? (
-                      <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                    ) : (
-                      <KeyRound className="h-4 w-4 mr-2" />
-                    )}
-                    Sign in with Password
-                  </Button>
-                </form>
-              </TabsContent>
-
-              {/* Magic Link Tab */}
-              <TabsContent value="magic">
-                {magicSent ? (
-                  <div className="space-y-3 text-center py-2">
-                    <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500" />
-                    <p className="text-sm">
-                      We sent a sign-in link to <strong>{magicEmail}</strong>.
-                    </p>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setMagicSent(false)}
-                    >
-                      Use a different email
-                    </Button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleMagicLinkSubmit} className="space-y-4">
+                {/* Password Login Tab (Testing & Admins) */}
+                <TabsContent value="password">
+                  <form onSubmit={handlePasswordSubmit} className="space-y-4">
                     <div className="space-y-2">
-                      <Label htmlFor="magic-email">Email</Label>
+                      <Label htmlFor="password-email">Email</Label>
                       <Input
-                        id="magic-email"
+                        id="password-email"
                         type="email"
                         autoComplete="email"
                         placeholder="you@company.com"
-                        value={magicEmail}
-                        onChange={(e) => setMagicEmail(e.target.value)}
+                        value={passwordEmail}
+                        onChange={(e) => setPasswordEmail(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="password-input">Password</Label>
+                      <Input
+                        id="password-input"
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="••••••••"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
                         required
                       />
                     </div>
                     <Button
                       type="submit"
                       className="w-full"
-                      disabled={magicSending}
+                      disabled={passwordSubmitting}
                     >
-                      {magicSending ? (
+                      {passwordSubmitting ? (
                         <Loader2 className="h-4 w-4 animate-spin mr-2" />
                       ) : (
-                        <Mail className="h-4 w-4 mr-2" />
+                        <KeyRound className="h-4 w-4 mr-2" />
                       )}
-                      Send magic link
+                      Sign in with Password
                     </Button>
                   </form>
-                )}
-              </TabsContent>
-            </Tabs>
+                </TabsContent>
+
+                {/* Magic Link Tab */}
+                <TabsContent value="magic">
+                  {magicSent ? (
+                    <div className="space-y-3 text-center py-2">
+                      <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500" />
+                      <p className="text-sm">
+                        We sent a sign-in link to <strong>{magicEmail}</strong>.
+                      </p>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setMagicSent(false)}
+                      >
+                        Use a different email
+                      </Button>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleMagicLinkSubmit}
+                      className="space-y-4"
+                    >
+                      <div className="space-y-2">
+                        <Label htmlFor="magic-email">Email</Label>
+                        <Input
+                          id="magic-email"
+                          type="email"
+                          autoComplete="email"
+                          placeholder="you@company.com"
+                          value={magicEmail}
+                          onChange={(e) => setMagicEmail(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        className="w-full"
+                        disabled={magicSending}
+                      >
+                        {magicSending ? (
+                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                        ) : (
+                          <Mail className="h-4 w-4 mr-2" />
+                        )}
+                        Send magic link
+                      </Button>
+                    </form>
+                  )}
+                </TabsContent>
+              </Tabs>
+
+              {DEV_TOOLS_ENABLED && <DemoQuickLogins />}
+            </>
           )}
         </CardContent>
       </Card>

@@ -1,7 +1,7 @@
 // frontend/src/routes/members.tsx
 
 import { createFileRoute } from "@tanstack/react-router";
-import { Loader2, ShieldAlert, UserCheck, Users } from "lucide-react";
+import { Loader2, ShieldAlert, UserCheck, Users, Gavel } from "lucide-react";
 import { toast } from "sonner";
 import { requireAdmin } from "@/lib/route-guards";
 import { AppShell } from "@/components/layout/AppShell";
@@ -15,7 +15,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAdminMembers, useActivateMember } from "@/hooks/use-members";
+import {
+  useAdminMembers,
+  useActivateMember,
+  useOpenSanctions,
+  useSuspendMember,
+  useReactivateMember,
+  useDecideSanction,
+  useRevokeMember,
+} from "@/hooks/use-members";
 import type { Member } from "@/types/database";
 
 export const Route = createFileRoute("/members")({
@@ -25,12 +33,14 @@ export const Route = createFileRoute("/members")({
       { title: "Members — Network Tree" },
       {
         name: "description",
-        content: "Review pending members and activate network participants.",
+        content:
+          "Review members: activations, open sanctions, and status lifecycle.",
       },
       { property: "og:title", content: "Members — Network Tree" },
       {
         property: "og:description",
-        content: "Review pending members and activate network participants.",
+        content:
+          "Review members: activations, open sanctions, and status lifecycle.",
       },
     ],
   }),
@@ -63,8 +73,20 @@ const statusBadge = (status: string) => {
   }
 };
 
+/** Lifecycle reasons need substance; the RPCs enforce ≥10 characters too. */
+const askReason = (prompt: string): string | null => {
+  const input = window.prompt(prompt);
+  if (input === null) return null;
+  if (input.trim().length < 10) {
+    toast.error("Please give a reason of at least 10 characters.");
+    return null;
+  }
+  return input.trim();
+};
+
 function Members() {
   const { data: members, isLoading, error } = useAdminMembers();
+  const { data: sanctions, isLoading: sanctionsLoading } = useOpenSanctions();
 
   if (error) {
     return (
@@ -81,6 +103,14 @@ function Members() {
 
   const pending = (members ?? []).filter((m) => m.status === "pending");
   const others = (members ?? []).filter((m) => m.status !== "pending");
+  const memberName = (id: string) => {
+    const m = (members ?? []).find((mm) => mm.id === id);
+    return (
+      (m?.metadata?.full_name as string | undefined) ||
+      (m?.metadata?.email as string | undefined) ||
+      id.slice(0, 8)
+    );
+  };
 
   return (
     <div className="max-w-2xl space-y-4">
@@ -111,11 +141,40 @@ function Members() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
+            <Gavel className="h-4 w-4 text-amber-500" />
+            Open sanctions ({sanctions?.length ?? 0})
+          </CardTitle>
+          <CardDescription>
+            Raised by members against others. Maker-checker: the raiser cannot
+            suspend on their own flag, and a second admin decides it.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {sanctionsLoading ? (
+            <Skeleton className="h-16 w-full" />
+          ) : !sanctions || sanctions.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No open sanctions.</p>
+          ) : (
+            sanctions.map((s) => (
+              <SanctionRow
+                key={s.sanction_id}
+                sanction={s}
+                memberName={memberName(s.member_id)}
+              />
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
             <Users className="h-4 w-4 text-primary" />
             All members ({others.length})
           </CardTitle>
           <CardDescription>
-            Every network participant and their current status.
+            Every network participant and their current status. Suspension and
+            reactivation must come from different admins (maker-checker).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -132,13 +191,103 @@ function Members() {
   );
 }
 
+function SanctionRow({
+  sanction,
+  memberName,
+}: {
+  sanction: {
+    sanction_id: string;
+    reason: string;
+    raised_by: string;
+    raised_at: string;
+  };
+  memberName: string;
+}) {
+  const decide = useDecideSanction();
+
+  return (
+    <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate font-medium">Against: {memberName}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {sanction.reason}{" "}
+            <span className="whitespace-nowrap">
+              · raised {new Date(sanction.raised_at).toLocaleDateString()}
+            </span>
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={decide.isPending}
+            onClick={() =>
+              decide.mutate({ sanctionId: sanction.sanction_id, uphold: true })
+            }
+          >
+            Uphold
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={decide.isPending}
+            onClick={() =>
+              decide.mutate({
+                sanctionId: sanction.sanction_id,
+                uphold: false,
+              })
+            }
+          >
+            Dismiss
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MemberRow({ member }: { member: Member }) {
   const activate = useActivateMember();
+  const suspend = useSuspendMember();
+  const reactivate = useReactivateMember();
+  const revoke = useRevokeMember();
+  const busy =
+    activate.isPending ||
+    suspend.isPending ||
+    reactivate.isPending ||
+    revoke.isPending;
   const badge = statusBadge(member.status);
   const name =
     (member.metadata?.full_name as string | undefined) ||
     (member.metadata?.email as string | undefined) ||
     member.id.slice(0, 8);
+
+  const onSuspend = () => {
+    const reason = askReason(
+      `Reason for suspending ${name} (maker-checker applies if you raised their open sanction):`,
+    );
+    if (reason) suspend.mutate({ memberId: member.id, reason });
+  };
+  const onReactivate = () => {
+    const note = askReason(`Note for reactivating ${name} (min 10 chars):`);
+    if (!note) return;
+    const reinstateShares = window.confirm(
+      `Reinstate the shares voided by ${name}'s latest suspension? OK = reinstate, Cancel = leave them voided.`,
+    );
+    reactivate.mutate({ memberId: member.id, note, reinstateShares });
+  };
+  const onRevoke = () => {
+    if (
+      !window.confirm(
+        `Revoke ${name} permanently? This is terminal and cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const reason = askReason(`Reason for revoking ${name}:`);
+    if (reason) revoke.mutate({ memberId: member.id, reason });
+  };
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
@@ -158,7 +307,7 @@ function MemberRow({ member }: { member: Member }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={activate.isPending}
+            disabled={busy}
             onClick={() =>
               activate.mutate(member.id, {
                 onError: (err: Error) =>
@@ -171,6 +320,39 @@ function MemberRow({ member }: { member: Member }) {
             ) : null}
             Activate
           </Button>
+        )}
+        {member.status === "active" && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={onSuspend}
+            title="Suspension requires an admin other than a sanction raiser"
+          >
+            Suspend
+          </Button>
+        )}
+        {member.status === "suspended" && (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={onReactivate}
+              title="Reactivation requires an admin other than the suspender"
+            >
+              Reactivate
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-destructive"
+              disabled={busy}
+              onClick={onRevoke}
+            >
+              Revoke
+            </Button>
+          </>
         )}
       </div>
     </div>

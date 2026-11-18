@@ -114,9 +114,12 @@ function ConfirmEvent() {
         ? meta["event_reference"]
         : "—";
 
+  // currency is NOT NULL in the ledger — no fallback string (F2): if the row
+  // somehow misses it, the amount shows without a locale currency rather than
+  // in a silently assumed one.
   const formattedAmount = new Intl.NumberFormat(undefined, {
     style: "currency",
-    currency: event.currency || "KES",
+    currency: event.currency ?? undefined,
   }).format(Number(event.amount));
 
   return (
@@ -145,7 +148,7 @@ function ConfirmEvent() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
-          <DetailRow label="Currency" value={event.currency ?? "KES"} />
+          <DetailRow label="Currency" value={event.currency ?? "—"} />
           <DetailRow label="Actor" value={actorLabel} />
           <DetailRow label="Deal Reference" value={dealReference} />
           <DetailRow label="Description" value={description} />

@@ -1,9 +1,9 @@
 // frontend/src/components/dev/PersonaSwitcher.tsx
 //
 // Dev Persona Switcher: Interactive toolbar and modal allowing one-click
-// persona switching between Admin 1, Admin 2, Partner, and Morgan Mulweye,
+// persona switching between Admin 1, Admin 2, Partner, and Member Two,
 // inspecting standing scores, toggling between Mock Engine and Live Supabase,
-// and resetting the ledger fixtures to seed_rewards_test.sql state.
+// and resetting the ledger fixtures to supabase/fixtures/rewards_demo.sql state.
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -77,8 +77,8 @@ const PERSONAS: PersonaMeta[] = [
     tag: "Partner Merchant",
   },
   {
-    email: "mulweyemorgan12@gmail.com",
-    name: "Morgan Mulweye",
+    email: "member2@networktree.io",
+    name: "Member Two",
     role: "member",
     icon: User,
     score: 10500,
@@ -191,7 +191,7 @@ export function PersonaSwitcher() {
           </div>
           <DialogDescription className="text-xs text-muted-foreground line-clamp-1">
             Switch between test personas seeded from{" "}
-            <code>seed_rewards_test.sql</code>.
+            <code>supabase/fixtures/rewards_demo.sql</code>.
           </DialogDescription>
         </DialogHeader>
 

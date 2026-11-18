@@ -111,6 +111,7 @@ function Invites() {
           token={createInvitation.data.token}
           email={createInvitation.data.email}
           expiresAt={createInvitation.data.expires_at}
+          onDismiss={() => createInvitation.reset()}
         />
       )}
 
@@ -143,13 +144,14 @@ function CreatedTokenCard({
   token,
   email,
   expiresAt,
+  onDismiss,
 }: {
   invitationId: string;
   token: string;
   email: string;
   expiresAt: string;
+  onDismiss: () => void;
 }) {
-  const [emailed, setEmailed] = useState(false);
   const sendEmail = useSendInvitationEmail();
 
   const joinUrl =
@@ -159,7 +161,10 @@ function CreatedTokenCard({
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(joinUrl);
-      toast.success("Join link copied — it will not be shown again.");
+      onDismiss();
+      toast.success(
+        "Join link copied to your clipboard — it will not be shown again.",
+      );
     } catch {
       toast.error("Couldn't copy the link. Copy it from the field instead.");
     }
@@ -168,7 +173,16 @@ function CreatedTokenCard({
     sendEmail.mutate(
       { invitationId, token },
       {
-        onSuccess: () => setEmailed(true),
+        onSuccess: (result) => {
+          // The backend holds the link now; the raw token no longer needs
+          // to sit visible in the UI.
+          onDismiss();
+          toast.success(
+            result.delivery === "sent"
+              ? `Invitation email sent to ${email} — it will not be shown again.`
+              : `Invitation email to ${email} is queued — the link will not be shown again.`,
+          );
+        },
       },
     );
   };
@@ -192,7 +206,7 @@ function CreatedTokenCard({
         <Button
           onClick={send}
           variant="secondary"
-          disabled={sendEmail.isPending || emailed}
+          disabled={sendEmail.isPending}
           aria-label="Email the invitation"
         >
           {sendEmail.isPending ? (
@@ -200,7 +214,7 @@ function CreatedTokenCard({
           ) : (
             <Mail className="h-4 w-4" />
           )}
-          {emailed ? "Emailed" : "Send email"}
+          Send email
         </Button>
       </CardContent>
     </Card>
