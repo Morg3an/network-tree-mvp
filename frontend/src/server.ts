@@ -1,11 +1,17 @@
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
+import {
+  buildCsp,
+  createNonce,
+  themeScriptHash,
+  withSecurityHeaders,
+} from "./lib/csp";
+
 type ServerEntry = {
   fetch: (
     request: Request,
-    env: unknown,
-    ctx: unknown,
+    requestOpts?: { context?: Record<string, unknown> },
   ) => Promise<Response> | Response;
 };
 
@@ -53,18 +59,51 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+/**
+ * CSP for this request (lib/csp.ts). None on the Vite dev server: HMR and
+ * the React refresh preamble inject inline scripts without our nonce.
+ */
+async function cspFor(nonce: string): Promise<string | undefined> {
+  if (import.meta.env.DEV) return undefined;
+  return buildCsp({
+    nonce,
+    themeHash: await themeScriptHash(),
+    supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+    connectOrigins: [import.meta.env.VITE_API_URL],
+  });
+}
+
+function isHttps(request: Request): boolean {
+  try {
+    return new URL(request.url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export default {
-  async fetch(request: Request, env: unknown, ctx: unknown) {
+  async fetch(request: Request, _env: unknown, _ctx: unknown) {
+    const nonce = createNonce();
+    const csp = await cspFor(nonce);
+    const https = isHttps(request);
     try {
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      // Second argument = TanStack Start request options; `context` seeds
+      // the start context that router.tsx reads the nonce from.
+      const response = await handler.fetch(request, { context: { nonce } });
+      return withSecurityHeaders(
+        await normalizeCatastrophicSsrResponse(response),
+        { csp, https },
+      );
     } catch (error) {
       console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      return withSecurityHeaders(
+        new Response(renderErrorPage(), {
+          status: 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+        { csp, https },
+      );
     }
   },
 };

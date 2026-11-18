@@ -11,6 +11,9 @@ import {
 import { type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
+import { MockSupabaseProvider } from "@/context/MockSupabaseProvider";
+import { DEV_TOOLS_ENABLED } from "@/lib/dev-tools";
+import { THEME_INIT_SCRIPT } from "@/lib/theme-script";
 import appCss from "../styles.css?url";
 
 function NotFoundComponent() {
@@ -109,12 +112,8 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
-        <script
-          dangerouslySetInnerHTML={{
-            __html:
-              "try{if(localStorage.getItem('theme')==='light')document.documentElement.classList.remove('dark')}catch(e){}",
-          }}
-        />
+        {/* Allowed by its sha256 hash in the CSP (lib/csp.ts). */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>
         {children}
@@ -129,8 +128,18 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <Outlet />
-      <Toaster richColors />
+      {/* The mock engine exists only in dev / mock-demo builds (Phase 6). */}
+      {DEV_TOOLS_ENABLED ? (
+        <MockSupabaseProvider>
+          <Outlet />
+          <Toaster richColors />
+        </MockSupabaseProvider>
+      ) : (
+        <>
+          <Outlet />
+          <Toaster richColors />
+        </>
+      )}
     </QueryClientProvider>
   );
 }
