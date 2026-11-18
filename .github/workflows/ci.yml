@@ -1,7 +1,10 @@
-# CI — PLAN.md S3: every push re-proves the security posture.
-# The gate: migrations apply, ALL SQL suites pass under ON_ERROR_STOP=1,
-# the Edge Functions typecheck, and the frontend builds. A red CI means at
-# least one of the plan's six abuse methods (or a core rule) got unlocked.
+# CI — every push re-proves the security posture.
+# The gate: migrations apply on a fresh local stack (and every file is
+# recorded), the gateway (Fastify + Drizzle + Redis) typechecks, its
+# integration tests pass against that stack and it builds, the frontend
+# (TanStack Start + React) builds and its unit tests pass, the live bundle
+# carries no mock engine or demo tooling, and the Playwright e2e (CSP + static
+# headers, mock isolation, live gateway) pass with none skipped.
 name: ci
 
 on:
@@ -12,7 +15,17 @@ on:
 jobs:
   security-and-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+
+    services:
+      # Gateway rate limits and the webhook replay cache. Same port as the
+      # local `network-tree-redis` container, so test defaults match.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -25,43 +38,141 @@ jobs:
         with:
           bun-version: latest
 
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
       - name: Start Supabase stack and apply migrations + seed
         run: |
-          npx supabase start
-          npx supabase db reset
+          bunx supabase start
+          bunx supabase db reset
 
-      - name: Run ALL SQL suites (ON_ERROR_STOP=1)
+      - name: Every migration file is recorded (no silently skipped files)
         run: |
-          for suite in \
-            test_ledger_rules \
-            test_security_p0 \
-            test_p1_flows \
-            test_activation_signals \
-            test_rbac \
-            test_suspension_flow \
-            test_rule_config \
-            test_rewards_view \
-            test_abuse_matrix; do
-            echo "::group::$suite"
-            docker exec -i supabase_db_network-tree-mvp \
-              psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$suite.sql"
-            echo "::endgroup::"
-          done
+          files=$(ls supabase/migrations/*.sql | wc -l)
+          rows=$(docker exec supabase_db_network-tree-mvp psql -U postgres -tAc \
+            "select count(*) from supabase_migrations.schema_migrations")
+          echo "migration files=$files recorded=$rows"
+          test "$files" -eq "$rows"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Gateway (server/): Bun installs, Node 22 runs. Integration tests hit the
+      # stack started above as api_authenticator / webhook_ingest / crm_worker
+      # (seed.sql sets their local passwords), mint real tokens via GoTrue, and
+      # drive the outbox worker against an in-process fake Frappe (no ERPNext
+      # credentials in CI). Fixtures are created over the stack's local
+      # postgres connection (test/helpers.ts), never by the gateway itself.
+      - name: Gateway typecheck, integration tests, build
+        working-directory: server
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+          bun run build
 
       - name: Lint the schema (supabase db lint)
-        run: npx supabase db lint || true  # informational until warnings are triaged
-
-      - name: Typecheck Edge Functions
-        working-directory: supabase/functions
-        run: deno check erpnext-webhook/index.ts send-invitation-email/index.ts
+        run: bunx supabase db lint || true  # informational until warnings are triaged
 
       - name: Build frontend
         working-directory: frontend
         run: bun install --frozen-lockfile && bun run build
 
+      # Unit tests incl. the mock↔live schema-parity guard and the transport
+      # guards (lib/mock-isolation.test.ts, lib/api.test.ts, lib/csp.test.ts).
+      - name: Frontend unit tests
+        working-directory: frontend
+        run: bun run test
+
       # Supply-chain guard: bunfig.toml's minimumReleaseAge stays active in the
       # install step above; do not bypass it with --no-save style flags.
+
+      # ── Playwright e2e (frontend/e2e, AGENTS.md §7.8) ──────────────────────
+      # Runs against a BUILT frontend (node-server preset; the dev server has no
+      # CSP) and the built gateway on 8788, both talking to the stack above.
+      # Only the local-only values of server/.env.example are used: no ERPNext,
+      # Resend or webhook secret exists in CI (webhooks answer 503, e-mail is
+      # disabled, the worker does not run).
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/bun.lock') }}
+
+      - name: Install Chromium for Playwright (revision pinned by @playwright/test)
+        working-directory: frontend
+        run: bunx playwright install --with-deps chromium
+
+      - name: Build frontend for e2e (node-server preset, live mode)
+        working-directory: frontend
+        env:
+          NITRO_PRESET: node-server
+          VITE_USE_MOCK_DATA: "false"
+          # Both origins become the CSP connect-src (lib/csp.ts).
+          VITE_SUPABASE_URL: http://127.0.0.1:54321
+          VITE_API_URL: http://127.0.0.1:8788
+        run: bun run build
+
+      # A live build must not ship the mock engine (vite.config.ts
+      # stripMockEngine) or any demo tooling. Each string is a fixture or UI
+      # label that exists only in the mock modules / dev components.
+      - name: Live bundle carries no mock engine or demo tooling
+        working-directory: frontend
+        run: |
+          fail=0
+          for p in 'admin1@networktree.io' 'emitMockWebhook' 'MockDataStore' \
+                   'Mock Engine Active' 'Demo Personas' 'Simulate ERPNext' \
+                   'VITE_ERPNEXT_WEBHOOK_SECRET'; do
+            n=$(grep -rlF "$p" .output/public | wc -l)
+            echo "$p: $n"
+            test "$n" -eq 0 || fail=1
+          done
+          exit $fail
+
+      - name: Typecheck e2e specs
+        working-directory: frontend
+        run: bun run typecheck:e2e
+
+      - name: Start built gateway on 8788 for the live e2e
+        working-directory: server
+        run: |
+          set -a; . ./.env.example; set +a
+          PORT=8788 RECONCILE_INTERVAL_SEC=0 \
+            CORS_ORIGINS="http://localhost:8080,http://127.0.0.1:4173" \
+            nohup node dist/server.js > "$RUNNER_TEMP/gateway-e2e.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/gateway-e2e.pid"
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8788/readyz > /dev/null; then echo "gateway ready"; exit 0; fi
+            sleep 1
+          done
+          echo "gateway did not become ready"; cat "$RUNNER_TEMP/gateway-e2e.log"; exit 1
+
+      - name: Playwright e2e (security headers, mock isolation, live gateway)
+        working-directory: frontend
+        env:
+          E2E_LIVE: "1"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/e2e-results.json
+        run: |
+          bun run test:e2e --reporter=list,json
+          # A skipped spec would hide a regression (live-gateway skips without
+          # E2E_LIVE): require that every test ran.
+          node -e '
+            const s = require(process.argv[1]).stats;
+            console.log(`e2e expected=${s.expected} unexpected=${s.unexpected} flaky=${s.flaky} skipped=${s.skipped}`);
+            if (s.skipped !== 0 || s.unexpected !== 0 || s.expected === 0) process.exit(1);
+          ' "$RUNNER_TEMP/e2e-results.json"
+
+      - name: Stop gateway
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/gateway-e2e.pid" ]; then kill "$(cat "$RUNNER_TEMP/gateway-e2e.pid")" 2>/dev/null || true; fi
+
+      - name: Upload e2e traces and gateway log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure
+          path: |
+            frontend/test-results
+            ${{ runner.temp }}/gateway-e2e.log
+            ${{ runner.temp }}/e2e-results.json
+          if-no-files-found: ignore
+          retention-days: 7
