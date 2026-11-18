@@ -14,7 +14,12 @@ const updateRuleRpcSchema = z.object({
 });
 
 export type RuleKey =
-  "reward_percentages" | "currency_default" | "score_decay" | "cash_redemption";
+  | "reward_percentages"
+  | "currency_default"
+  | "score_decay"
+  | "cash_redemption"
+  | "payout_controls"
+  | "payout_tax";
 
 /**
  * Admin-only mutation persisting a new active version of one rule_config key

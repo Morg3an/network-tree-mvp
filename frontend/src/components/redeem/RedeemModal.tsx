@@ -1,12 +1,14 @@
 // frontend/src/components/redeem/RedeemModal.tsx
 //
-// Phase 2 cash-out modal (directive §3): amount + payout details
-// (MPESA number or bank details, stored server-side in the redemption's
-// metadata for manual off-platform fulfillment). The available balance shown
-// here is the server-computed liquid standing — the client never derives it.
+// Cash-out modal: the member picks an amount; the payout goes to the ONE
+// destination saved on Settings (migration 20261118000000). Every number and
+// every refusal (balance, whole-KES rule, caps, the 72 h freeze, pause,
+// missing profile) comes from request_redemption(); this modal only previews
+// them so the member is not surprised.
 
 import { useState } from "react";
-import { Banknote, Loader2, Smartphone, Wallet } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { AlertTriangle, Loader2, Wallet } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -18,10 +20,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  useRequestRedemption,
-  type PayoutMethod,
-} from "@/hooks/use-redemptions";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useRequestRedemption } from "@/hooks/use-redemptions";
+import { usePayoutSetup } from "@/hooks/use-payouts";
 
 export interface RedeemModalProps {
   open: boolean;
@@ -36,6 +37,24 @@ export interface RedeemModalProps {
   currency: string;
 }
 
+/** Why a payout cannot be requested right now, before the RPC says so. */
+function blockingReason(
+  setup: ReturnType<typeof usePayoutSetup>["data"],
+): string | null {
+  if (!setup) return null;
+  if (!setup.controls || !setup.tax)
+    return "Payouts are not configured yet. Please try again later.";
+  if (setup.controls.paused)
+    return "Payouts are paused at the moment. Your balance is safe; please try again later.";
+  if (!setup.profile)
+    return "Add your legal name and KRA PIN before requesting a payout.";
+  if (!setup.destination)
+    return "Add a payout destination before requesting a payout.";
+  if (new Date(setup.destination.payouts_available_at).getTime() > Date.now())
+    return `Your payout destination changed recently. Payouts resume ${new Date(setup.destination.payouts_available_at).toLocaleString()}.`;
+  return null;
+}
+
 export function RedeemModal({
   open,
   onOpenChange,
@@ -45,62 +64,53 @@ export function RedeemModal({
   currency,
 }: RedeemModalProps) {
   const requestPayout = useRequestRedemption();
-
+  const { data: setup, isLoading: setupLoading } = usePayoutSetup();
   const [amountInput, setAmountInput] = useState<string>("");
-  const [method, setMethod] = useState<PayoutMethod>("mpesa");
-  const [phone, setPhone] = useState<string>("");
-  const [bankName, setBankName] = useState<string>("");
-  const [accountNumber, setAccountNumber] = useState<string>("");
-  const [accountName, setAccountName] = useState<string>("");
 
   const amount = Number(amountInput) || 0;
-  const fiatPreview =
-    amount > 0 && conversionRate !== null ? amount * conversionRate : null;
+  const gross =
+    amount > 0 && conversionRate !== null
+      ? Math.round(amount * conversionRate * 10000) / 10000
+      : null;
+  const rate = setup?.tax?.withholding_rate ?? 0;
+  const tax =
+    gross !== null && gross > (setup?.tax?.threshold ?? 0)
+      ? Math.ceil(gross * rate)
+      : 0;
   const belowMinimum = amount > 0 && amount < minPoints;
   const exceedsBalance = amount > availableBalance;
-
-  const phoneValid =
-    method === "bank" || /^\+?[0-9()\s-]{9,20}$/.test(phone.trim());
-  const bankValid =
-    method === "mpesa" ||
-    (bankName.trim().length > 0 &&
-      accountNumber.trim().length > 0 &&
-      accountName.trim().length > 0);
-  const detailsValid = phoneValid && bankValid;
+  const notWhole = gross !== null && !Number.isInteger(gross);
+  const overCap =
+    gross !== null &&
+    setup?.controls != null &&
+    gross > setup.controls.max_per_payout;
+  const blocked = blockingReason(setup);
 
   const canSubmit =
     amount > 0 &&
     conversionRate !== null &&
     !belowMinimum &&
     !exceedsBalance &&
-    detailsValid &&
+    !notWhole &&
+    !overCap &&
+    !blocked &&
+    !setupLoading &&
     !requestPayout.isPending;
 
   const submit = () => {
-    const payoutDetails =
-      method === "mpesa"
-        ? { method, phone: phone.trim() }
-        : {
-            method,
-            bank_name: bankName.trim(),
-            account_number: accountNumber.trim(),
-            account_name: accountName.trim(),
-          };
-
     requestPayout.mutate(
-      { requestAmount: amount, payoutDetails },
+      { requestAmount: amount },
       {
         onSuccess: () => {
           setAmountInput("");
-          setPhone("");
-          setBankName("");
-          setAccountNumber("");
-          setAccountName("");
           onOpenChange(false);
         },
       },
     );
   };
+
+  const profile = setup?.profile;
+  const destination = setup?.destination;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -108,104 +118,120 @@ export function RedeemModal({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Wallet className="h-5 w-5 text-primary" />
-            Cash Out
+            Cash out reward points
           </DialogTitle>
           <DialogDescription>
             Available balance:{" "}
             <span className="font-medium text-foreground tabular-nums">
-              {availableBalance.toLocaleString()} pts
+              {availableBalance.toLocaleString()} points
             </span>
-            . Payouts are fulfilled manually off-platform by Cygnite after
-            review — details below go to the payout administrator.
+            . A second administrator approves every payout and sends it to your
+            saved destination.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
+          <div className="rounded-md border p-3 text-sm">
+            {setupLoading ? (
+              <Skeleton className="h-10 w-full" />
+            ) : (
+              <div className="space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Pay to</span>
+                  <span className="font-medium tabular-nums">
+                    {destination
+                      ? `${destination.method === "mpesa" ? "M-Pesa" : "Bank"} ${destination.destination_hint}`
+                      : "not set"}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">
+                    Legal name and KRA PIN
+                  </span>
+                  <span>
+                    {profile
+                      ? profile.kyc_status === "verified"
+                        ? "verified"
+                        : profile.kyc_status === "pending"
+                          ? "waiting for verification"
+                          : "rejected: please correct them"
+                      : "not set"}
+                  </span>
+                </div>
+                <Link
+                  to="/settings"
+                  hash="payouts"
+                  className="text-xs text-primary underline-offset-2 hover:underline"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Change payout settings
+                </Link>
+              </div>
+            )}
+          </div>
+
+          {blocked && (
+            <p className="flex items-start gap-2 text-xs text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              {blocked}
+            </p>
+          )}
+          {profile && profile.kyc_status !== "verified" && !blocked && (
+            <p className="text-xs text-muted-foreground">
+              You can request now; an administrator pays only after your name
+              and KRA PIN are verified.
+            </p>
+          )}
+
           <div className="space-y-2">
-            <Label htmlFor="redeem-amount">Amount (points)</Label>
+            <Label htmlFor="redeem-amount">Amount (reward points)</Label>
             <Input
               id="redeem-amount"
               type="number"
               min={minPoints}
               max={availableBalance}
+              step={1}
               placeholder={`min ${minPoints.toLocaleString()}`}
               value={amountInput}
               onChange={(e) => setAmountInput(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
               {conversionRate !== null
-                ? `1 pt = ${conversionRate} ${currency}`
-                : "Conversion rate unconfigured — contact an administrator"}
+                ? `1 point = ${conversionRate} ${currency}`
+                : "Conversion rate unconfigured. Contact an administrator."}
               {belowMinimum &&
-                ` · below the ${minPoints.toLocaleString()} pt minimum`}
+                ` · below the ${minPoints.toLocaleString()} point minimum`}
               {exceedsBalance && " · exceeds your available balance"}
-              {fiatPreview !== null &&
-                ` → ≈ ${fiatPreview.toLocaleString()} ${currency}`}
+              {notWhole && ` · payouts are made in whole ${currency} amounts`}
+              {overCap &&
+                ` · a single payout is limited to ${setup?.controls?.max_per_payout.toLocaleString()} ${currency}`}
             </p>
-          </div>
-
-          <div className="space-y-2">
-            <Label>Payout method</Label>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={method === "mpesa" ? "default" : "outline"}
-                onClick={() => setMethod("mpesa")}
-              >
-                <Smartphone className="h-4 w-4" /> MPESA
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={method === "bank" ? "default" : "outline"}
-                onClick={() => setMethod("bank")}
-              >
-                <Banknote className="h-4 w-4" /> Bank
-              </Button>
-            </div>
-          </div>
-
-          {method === "mpesa" ? (
-            <div className="space-y-2">
-              <Label htmlFor="payout-phone">MPESA number</Label>
-              <Input
-                id="payout-phone"
-                placeholder="+254 7XX XXX XXX"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-              />
-              {!phoneValid && phone.length > 0 && (
-                <p className="text-xs text-destructive">
-                  Enter a valid phone number.
+            {gross !== null && !notWhole && (
+              <div className="rounded-md bg-muted/50 p-2 text-xs tabular-nums">
+                <div className="flex justify-between">
+                  <span>Gross</span>
+                  <span>
+                    {gross.toLocaleString()} {currency}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Tax withheld</span>
+                  <span>
+                    {tax.toLocaleString()} {currency}
+                  </span>
+                </div>
+                <div className="flex justify-between font-medium">
+                  <span>You receive</span>
+                  <span>
+                    {(gross - tax).toLocaleString()} {currency}
+                  </span>
+                </div>
+                <p className="mt-1 text-muted-foreground">
+                  Transfer fees are paid by Cygnite.
                 </p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <Label htmlFor="payout-bank">Bank name</Label>
-              <Input
-                id="payout-bank"
-                placeholder="e.g. Equity Bank"
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
-              />
-              <Label htmlFor="payout-account-number">Account number</Label>
-              <Input
-                id="payout-account-number"
-                placeholder="Account number"
-                value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value)}
-              />
-              <Label htmlFor="payout-account-name">Account holder name</Label>
-              <Input
-                id="payout-account-name"
-                placeholder="Name on the account"
-                value={accountName}
-                onChange={(e) => setAccountName(e.target.value)}
-              />
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </div>
 
         <DialogFooter>
