@@ -30,9 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Exact version: "latest" makes the action query the GitHub releases API,
+      # which shared runners hit the rate limit on. Bump together with the dev CLI.
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.2.0
 
       - uses: oven-sh/setup-bun@v2
         with:

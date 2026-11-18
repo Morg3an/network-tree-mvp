@@ -146,7 +146,7 @@ bunx supabase db lint       # informational (CI: || true)
 bunx supabase stop
 ```
 
-Dev CLI: v3.1.0 (via bunx). CI uses `supabase/setup-cli@v1` with `version: latest`.
+Dev CLI: v3.2.0 (via bunx). CI uses `supabase/setup-cli@v1` pinned to the same exact version (`version: latest` queries the GitHub releases API and fails on shared runners with "rate limit exceeded"); bump both together.
 
 - **`bunx supabase db push` without a flag targets the LOCAL stack** (`Target: local stack (127.0.0.1:54322)`). "Local database is up to date" says nothing about hosted.
 - Hosted pushes need `--remote` and, from an agent, `--yes`; they are owner actions (§4.6). Order: `bunx supabase migration list --remote` → `bunx supabase db push --remote --dry-run` → `bunx supabase db push --remote --yes` → run every new migration header's detection query read-only (`bunx supabase db query --remote --read-only -f <file> -o json`). Never push from a working tree with unreviewed migrations.

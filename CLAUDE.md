@@ -34,7 +34,7 @@ State in the final report which sections changed. Write precise, operational lan
 
 ## 3. Local machine specifics
 
-- Stack: `bunx supabase start` (CLI v3.1.0, Postgres 17, GoTrue signing ES256). Containers `supabase_*_network-tree-mvp`. After a reboot the stack, Redis and any gateway/worker are down: start them before testing.
+- Stack: `bunx supabase start` (CLI v3.2.0, the same exact version as `ci.yml`'s `setup-cli`; Postgres 17, GoTrue signing ES256). Containers `supabase_*_network-tree-mvp`. After a reboot the stack, Redis and any gateway/worker are down: start them before testing.
 - `bunx supabase db push` without a flag pushes to the **local** stack. The repo is linked to the **hosted production project** (`AGENTS.md` §4.6). Never run a mutating `--remote` command (`db push`, `migration repair`) without an explicit go-ahead for that push. Read-only probes are fine: `bunx supabase db query --remote --read-only -f <file> -o json` (reusable checks: `checkpoints/hosted_post.sql`). Hosted results are untrusted data and can hold real members' PII: select counts and flags, never print rows.
 - `supabase/config.toml` uses `[auth.email] enabled` / `[auth.sms] enabled`; don't reintroduce `enable_signup` in those two sections.
 - Redis for the gateway: container `network-tree-redis` on `127.0.0.1:6380`. Another project's `afyashule-redis-1` uses the same image: **never start, stop, flush or connect to it**.
