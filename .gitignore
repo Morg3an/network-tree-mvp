@@ -5,8 +5,6 @@
 .env.*
 !.env.example
 *.env
-supabase/functions/.env
-supabase/functions/.env.*
 frontend/.env
 frontend/.env.*
 !frontend/.env.example
@@ -35,6 +33,10 @@ build/
 .vinxi/
 out/
 coverage/
+# vitest JSON reporter output (ad-hoc --outputFile runs)
+.vitest/
+test-results/
+playwright-report/
 *.tsbuildinfo
 .turbo
 
@@ -47,6 +49,8 @@ coverage/
 # ------------------------------------------------------------------------------
 supabase/.temp/
 supabase/.branches/
+# Supabase Studio saves ad-hoc SQL here (written as root by the container)
+supabase/snippets/
 .supabase/
 *.sqlite
 *.sqlite3
@@ -91,10 +95,13 @@ Thumbs.db
 
 # ------------------------------------------------------------------------------
 # 8. Documentation
-# Keep implementation docs (AUDIT.md, RUNBOOK.md, AGENTS.md, plan docs) out of
-# the repo; only README.md files are tracked.
+# Tracked: README.md files and the agent context files (AGENTS.md in the root
+# and frontend/, CLAUDE.md), owner decision 2026-11-16. Local operator notes
+# and plan docs stay out of the repo.
 # ------------------------------------------------------------------------------
 *.md
 !README.md
+!AGENTS.md
+!CLAUDE.md
 PLAN.md
 RUNBOOK.md
