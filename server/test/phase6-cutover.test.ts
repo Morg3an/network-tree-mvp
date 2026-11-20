@@ -17,7 +17,7 @@ const GATED = [
   "process_redemption_request(uuid,text,text,text)",
   "reactivate_member(uuid,text,boolean)",
   "record_skill_vouch(uuid,text)",
-  "redeem_invitation(text,text)",
+  "redeem_invitation(text,text,jsonb)",
   "request_redemption(numeric,text)",
   "request_to_join_group(uuid)",
   "resolve_payout_attempt(uuid,text,text,text)",

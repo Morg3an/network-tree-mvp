@@ -9,6 +9,7 @@ import type { Authenticator } from "../../plugins/auth.js";
 import { HttpError } from "../../plugins/errors.js";
 import { defineRoute } from "../../http/route.js";
 import { seal, tokenHash } from "../../crypto/seal.js";
+import { PASSWORD_MAX_BYTES, type PasswordCheck } from "../../security/password.js";
 
 /**
  * Invitations and the public join flow (Phase 4, decision D4). Replaces the
@@ -26,6 +27,7 @@ export interface InvitationsModuleDeps {
   env: Env;
   pools: Pools;
   authenticator: Authenticator;
+  passwordCheck: PasswordCheck;
 }
 
 const emailField = z.string().trim().toLowerCase().max(254).pipe(z.email());
@@ -75,14 +77,44 @@ const resendSchema = z.object({ invitation_id: z.guid(), email_delivery: deliver
 
 const validateSchema = z.object({ valid: z.literal(true), email: z.string(), expires_at: z.string() });
 
+const passwordField = z
+  .string()
+  .min(1)
+  .refine((p) => Buffer.byteLength(p, "utf8") <= PASSWORD_MAX_BYTES, "must be at most 72 bytes");
+
+/**
+ * The joiner's profile and consents. Shape and rules are checked again by
+ * consent_payload_error() in SQL (22023 → 422 with its message); this schema
+ * only bounds sizes and types.
+ */
+const consentProfile = z.strictObject({
+  policy_version: z.string().max(20),
+  full_name: z.string().max(200),
+  phone: z.string().max(40).optional(),
+  organisation: z.string().max(200).optional(),
+  accepted: z.strictObject({
+    terms: z.boolean(),
+    privacy: z.boolean(),
+    reward_rules: z.boolean(),
+    acceptable_use: z.boolean(),
+    age_18: z.boolean(),
+    invitation_notice: z.boolean(),
+  }),
+  marketing_email: z.boolean().optional(),
+});
+
 const redeemBody = z.object({
   token: tokenField,
-  /** Required for a new account (≥ 8). bcrypt reads at most 72 bytes, so longer is refused, not truncated. */
-  password: z
-    .string()
-    .min(8)
-    .refine((p) => Buffer.byteLength(p, "utf8") <= 72, "must be at most 72 bytes")
-    .nullish(),
+  /** Required for a new account: ≥ 12 characters, not common, not breached. bcrypt reads at most 72 bytes, so longer is refused, not truncated. */
+  password: passwordField.nullish(),
+  profile: consentProfile,
+});
+
+const passwordCheckSchema = z.object({
+  ok: z.boolean(),
+  reason: z.enum(["too_short", "too_long", "common", "breached"]).optional(),
+  message: z.string().optional(),
+  breach_check: z.enum(["passed", "unavailable", "disabled"]).optional(),
 });
 
 export const redeemSchema = z.object({
@@ -99,7 +131,7 @@ async function queueEmail(tx: Tx, env: Env, invitationId: string, token: string)
   return firstRow<{ r: { email_delivery: "queued" | "already_queued" } }>(result)!.r.email_delivery;
 }
 
-export async function invitationsRoutes(app: FastifyInstance, { env, pools, authenticator }: InvitationsModuleDeps): Promise<void> {
+export async function invitationsRoutes(app: FastifyInstance, { env, pools, authenticator, passwordCheck }: InvitationsModuleDeps): Promise<void> {
   defineRoute(app, {
     method: "POST",
     url: "/v1/invitations",
@@ -211,9 +243,15 @@ export async function invitationsRoutes(app: FastifyInstance, { env, pools, auth
     body: redeemBody,
     response: redeemSchema,
     handler: async ({ req, body }) => {
+      if (body.password) {
+        const verdict = await passwordCheck(body.password);
+        if (!verdict.ok) throw new HttpError(422, "weak_password", verdict.message);
+      }
       const run = async (tx: Tx) => {
         const r = firstRow<{ r: Record<string, unknown> }>(
-          await tx.execute(sql`select public.redeem_invitation(${body.token}, ${body.password ?? null}) as r`),
+          await tx.execute(
+            sql`select public.redeem_invitation(${body.token}, ${body.password ?? null}, ${JSON.stringify(body.profile)}::jsonb) as r`,
+          ),
         )!.r;
         // Narrowed on purpose: auth_user_id / inviter_id stay server-side.
         return {
@@ -229,5 +267,21 @@ export async function invitationsRoutes(app: FastifyInstance, { env, pools, auth
       }
       return withAnon(pools.api, run);
     },
+  });
+
+  /**
+   * Password pre-check for the signup page (public). Same rules as the join
+   * route; the page calls it before GoTrue signUp. Always 200 with a verdict.
+   */
+  defineRoute(app, {
+    method: "POST",
+    url: "/v1/password-check",
+    summary: "Check a new password against the length, common-password and breach rules",
+    tag: "join",
+    access: "public",
+    buckets: ["public"],
+    body: z.strictObject({ password: z.string().min(1).max(256) }),
+    response: passwordCheckSchema,
+    handler: async ({ body }) => passwordCheck(body.password),
   });
 }

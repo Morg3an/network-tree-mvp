@@ -11,7 +11,7 @@ import { defineRoute } from "../../http/route.js";
  * Payouts, stage 1 (migration 20261118000000, AGENTS.md §13): the member's
  * payout profile (legal name + KRA PIN, verified by another admin) and saved
  * payout destination, the admin KYC queue and the monthly tax report. Every
- * rule (normalisation, the 72 h destination freeze, maker-checker, caps) lives
+ * rule (normalisation, the 72 h destination freeze (waived once KYC is verified), maker-checker, caps) lives
  * in the RPCs and the tables' constraints; handlers validate shapes only.
  */
 export interface PayoutsModuleDeps {
@@ -189,9 +189,13 @@ export async function payoutsRoutes(app: FastifyInstance, { pools }: PayoutsModu
                            'account_number', d.account_number, 'account_name', d.account_name,
                            'destination_hint', public.payout_destination_hint(d.method, d.phone, d.bank_name, d.account_number),
                            'version', d.version, 'changed_at', d.changed_at,
-                           'payouts_available_at', d.changed_at + make_interval(hours =>
-                               coalesce((rules.r->'payout_controls'->>'destination_freeze_hours')::int, 72)))
-                          from public.payout_destination d, me, rules where d.member_id = me.id),
+                           'payouts_available_at', public.payout_freeze_ends_at(d.changed_at,
+                               (rules.r->'payout_controls'->>'destination_freeze_hours')::int,
+                               p.kyc_status, p.kyc_decided_at))
+                          from public.payout_destination d
+                          cross join me cross join rules
+                          left join public.member_payout_profile p on p.member_id = d.member_id
+                         where d.member_id = me.id),
             'controls', (select case when r ? 'payout_controls' then jsonb_build_object(
                            'paused', (r->'payout_controls'->>'paused')::boolean,
                            'max_per_payout', (r->'payout_controls'->>'max_per_payout')::numeric,

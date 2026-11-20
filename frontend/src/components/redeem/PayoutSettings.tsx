@@ -4,7 +4,8 @@
 // - PayoutSettingsCard (every member): legal name + KRA PIN for the admin
 //   identity check, and the ONE saved payout destination (M-Pesa or bank).
 //   Changing the destination starts the waiting period
-//   (payout_controls.destination_freeze_hours) and e-mails the member.
+//   (payout_controls.destination_freeze_hours, ended early by an admin's
+//   KYC verification after the change, 20261120000000) and e-mails the member.
 // - AdminPayoutControls (admins): the payout pause switch, the caps, the
 //   freeze and the tax rule. Each rule is saved whole; update_rule_config
 //   validates it (22023 → the RPC's message in a toast).
@@ -231,8 +232,10 @@ function DestinationForm({
         ) : (
           "No destination saved yet."
         )}{" "}
-        After a change, payouts wait {freezeHours} hours and we e-mail you, so
-        nobody can redirect your money unnoticed.
+        After a change we e-mail you and payouts wait until an administrator has
+        verified your payout details, at most {freezeHours} hours. A change made
+        after verification waits the full {freezeHours} hours, so nobody can
+        redirect your money unnoticed.
       </p>
       <div className="flex gap-1.5">
         <Button

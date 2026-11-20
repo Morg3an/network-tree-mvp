@@ -68,10 +68,11 @@ Keep `<scratchpad>/resume_summary.md` and its mirror `checkpoints/resume_summary
 
 ## 6. Hosted state and standing owner decisions
 
-Hosted has every migration through `20261112000000`. `20261113000000_phase6_gateway_cutover.sql`, `20261118000000_payout_profiles_and_tax.sql` and `20261119000000_payout_dispatch_intasend.sql` are **local only**: push them together, only after the gateway, the worker and a `VITE_API_URL` frontend are deployed (`AGENTS.md` §4.6 rollout order). The gateway in this tree needs `20261118000000` and `20261119000000` for every redemption and payout route. Open owner items:
+Hosted has every migration through `20261112000000`. `20261113000000_phase6_gateway_cutover.sql`, `20261118000000_payout_profiles_and_tax.sql`, `20261119000000_payout_dispatch_intasend.sql` and `20261120000000_consent_signup_and_kyc_freeze_waiver.sql` are **local only**: push them together, only after the gateway, the worker and a `VITE_API_URL` frontend are deployed (`AGENTS.md` §4.6 rollout order). The gateway in this tree needs `20261118000000` and `20261119000000` for every redemption and payout route, and `20261120000000` for `/v1/join/redeem`. Open owner items:
 - hosted role passwords and the first two admins (§4.6);
 - the Frappe Webhook Request URLs, which must point at `<gateway>/v1/webhooks/erpnext/{opportunity,contact}`;
 - replacing GoTrue with own auth is not to be started unasked;
+- e-mail confirmation after signup (TODO, `enable_confirmations`) and legal review of the draft policies (`frontend/src/lib/policies.ts`);
 - the withholding-tax rate (`payout_tax`, 0 until the tax adviser confirms) and unpausing `payout_controls` on hosted (seeded paused);
 - stage 2 payouts: IntaSend (M-Pesa B2C + PesaLink) built and tested against the sandbox only; a live key, the funded wallet and `PAYOUT_DISPATCH=intasend` on hosted are owner steps. Daraja is parked (commented out in `server/.env`): don't build it unasked.
 

@@ -2,7 +2,7 @@
 //
 // Payout setup (legal name + KRA PIN, one saved destination), the admin KYC
 // queue and the monthly tax report (migration 20261118000000). Every rule
-// (format checks, the 72 h freeze, maker-checker) is enforced by the RPCs;
+// (format checks, the 72 h freeze that admin verification ends early, maker-checker) is enforced by the RPCs;
 // these hooks only carry the data and surface the RPC's messages.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,7 +12,11 @@ import { gatewayEnabled, gatewayRequest, seg } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/hooks/use-auth";
 import { useCurrentMember, useIsAdmin } from "@/hooks/use-member";
-import { NAIROBI_OFFSET_MS, payoutDestinationHint } from "@/lib/payout-format";
+import {
+  NAIROBI_OFFSET_MS,
+  payoutDestinationHint,
+  payoutFreezeEndsAt,
+} from "@/lib/payout-format";
 
 const kycStatus = z.enum(["pending", "verified", "rejected"]);
 const method = z.enum(["mpesa", "bank"]);
@@ -102,9 +106,11 @@ async function mockPayoutSetup(memberId: string): Promise<unknown> {
           ),
           version: d["version"],
           changed_at: d["changed_at"],
-          payouts_available_at: new Date(
-            new Date(d["changed_at"] as string).getTime() +
-              freezeHours * 3600 * 1000,
+          payouts_available_at: payoutFreezeEndsAt(
+            d["changed_at"] as string,
+            freezeHours,
+            p?.["kyc_status"] as string | undefined,
+            p?.["kyc_decided_at"] as string | null | undefined,
           ).toISOString(),
         }
       : null,

@@ -33,6 +33,15 @@ import { loadWorkerEnv } from "../src/worker-env.js";
 const MAILPIT = process.env["TEST_MAILPIT_URL"] ?? "http://127.0.0.1:54324";
 const APP_BASE = "http://localhost:8080";
 
+/** A valid join profile (consent_policy_version() in 20261120000000). */
+const profile = (over: Record<string, unknown> = {}) => ({
+  policy_version: "2026-11-20",
+  full_name: "Test Joiner",
+  accepted: { terms: true, privacy: true, reward_rules: true, acceptable_use: true, age_18: true, invitation_notice: true },
+  marketing_email: false,
+  ...over,
+});
+
 const keys = generateKeyPairSync("rsa", { modulusLength: 3072 });
 const PUBLIC_DER = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const PRIVATE_PEM = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -303,23 +312,59 @@ describe("POST /v1/join/*", () => {
     const me = await inviter();
     const data = await invite(t, me.token, invitee(), { send_email: false });
 
-    expect((await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "x".repeat(5) })).statusCode).toBe(400);
-    const tooLong = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "é".repeat(37) });
+    const short = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "x".repeat(5), profile: profile() });
+    expect(short.statusCode).toBe(422);
+    expect(short.json().error).toMatchObject({ code: "weak_password", message: "Use at least 12 characters." });
+    const common = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "Password1234", profile: profile() });
+    expect(common.json().error.code).toBe("weak_password");
+    const tooLong = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: "é".repeat(37), profile: profile() });
     expect(tooLong.statusCode).toBe(400);
     expect(tooLong.json().error.issues[0].path).toBe("body.password");
-    const noPw = await call(j, "POST", "/v1/join/redeem", null, { token: data.token });
+    expect((await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}` })).statusCode).toBe(400);
+    const noPw = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, profile: profile() });
     expect(noPw.statusCode).toBe(422);
-    expect(noPw.json().error.message).toBe("Password must be at least 8 characters");
+    expect(noPw.json().error.message).toBe("Password must be at least 12 characters");
+    for (const bad of [
+      profile({ accepted: { ...profile().accepted, invitation_notice: false } }),
+      profile({ accepted: { ...profile().accepted, age_18: false } }),
+    ]) {
+      const r = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}`, profile: bad });
+      expect(r.statusCode).toBe(422);
+      expect(r.json().error.message).toBe("Accept every required policy (marked *) to continue");
+    }
+    const stale = await call(j, "POST", "/v1/join/redeem", null, {
+      token: data.token, password: `Pw-${randomUUID()}`, profile: profile({ policy_version: "2026-01-01" }),
+    });
+    expect(stale.json().error.message).toMatch(/^The policies changed/);
+    const noName = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}`, profile: profile({ full_name: " " }) });
+    expect(noName.json().error.message).toBe("Enter your full name (2 to 140 characters)");
 
-    const res = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}` });
+    const res = await call(j, "POST", "/v1/join/redeem", null, {
+      token: data.token, password: `Pw-${randomUUID()}`, profile: profile({ full_name: "  Test   Joiner ", marketing_email: true }),
+    });
     expect(res.statusCode, res.body).toBe(200);
     const out = res.json().data as Record<string, unknown>;
     expect(Object.keys(out).sort()).toEqual(["email", "joined_via_invitation_id", "member_id", "success"]);
     expect(out).toMatchObject({ success: true, email: data.email, joined_via_invitation_id: data.invitation_id });
-    const { rows } = await admin.query<{ status: string }>("select status from public.member where id = $1", [out["member_id"]]);
-    expect(rows[0]?.status).toBe("pending");
+    const { rows } = await admin.query<{ status: string; full_name: string; joined_via: string }>(
+      "select status, metadata->>'full_name' as full_name, metadata->>'joined_via' as joined_via from public.member where id = $1",
+      [out["member_id"]],
+    );
+    expect(rows[0]).toEqual({ status: "pending", full_name: "Test Joiner", joined_via: "invitation" });
+    const consents = await admin.query<{ policy: string; accepted: boolean; source: string; version: string }>(
+      "select policy, accepted, source, version from public.member_consent where member_id = $1 order by policy",
+      [out["member_id"]],
+    );
+    expect(consents.rows.map((c) => `${c.policy}:${c.accepted}`)).toEqual([
+      "acceptable_use:true", "age_18:true", "invitation_notice:true", "marketing_email:true",
+      "privacy:true", "reward_rules:true", "terms:true",
+    ]);
+    expect(consents.rows.every((c) => c.source === "invitation" && c.version === "2026-11-20")).toBe(true);
+    // Consent records are immutable, even for the owner.
+    await expect(admin.query("update public.member_consent set accepted = false where member_id = $1", [out["member_id"]]))
+      .rejects.toMatchObject({ code: "23001" });
 
-    const again = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}` });
+    const again = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Pw-${randomUUID()}`, profile: profile() });
     expect(again.statusCode).toBe(422);
     expect((await call(j, "POST", "/v1/join/validate", null, { token: data.token })).statusCode).toBe(422);
   });
@@ -336,15 +381,15 @@ describe("POST /v1/join/*", () => {
     const before = await hash();
     const data = await invite(t, me.token, email, { send_email: false });
 
-    const anon = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Attacker-${randomUUID()}` });
+    const anon = await call(j, "POST", "/v1/join/redeem", null, { token: data.token, password: `Attacker-${randomUUID()}`, profile: profile() });
     expect(anon.statusCode).toBe(403);
-    const stranger = await call(j, "POST", "/v1/join/redeem", me.token, { token: data.token });
+    const stranger = await call(j, "POST", "/v1/join/redeem", me.token, { token: data.token, profile: profile() });
     expect(stranger.statusCode).toBe(403);
-    const forged = await call(j, "POST", "/v1/join/redeem", `${ownToken.slice(0, -4)}AAAA`, { token: data.token });
+    const forged = await call(j, "POST", "/v1/join/redeem", `${ownToken.slice(0, -4)}AAAA`, { token: data.token, profile: profile() });
     expect(forged.statusCode).toBe(401);
     expect(await hash()).toBe(before);
 
-    const ok = await call(j, "POST", "/v1/join/redeem", ownToken, { token: data.token });
+    const ok = await call(j, "POST", "/v1/join/redeem", ownToken, { token: data.token, profile: profile() });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(await hash()).toBe(before);
     const { rows } = await admin.query<{ auth_id: string }>("select auth_id from public.member where id = $1", [
@@ -447,7 +492,7 @@ describe("worker: email.invitation", () => {
     expect((await emailJob(a.invitation_id))[0]?.last_error).toMatch(/seal key mismatch/);
 
     const b = await invite(t, me.token);
-    expect((await call(t, "POST", "/v1/join/redeem", null, { token: b.token, password: `Pw-${randomUUID()}` })).statusCode).toBe(200);
+    expect((await call(t, "POST", "/v1/join/redeem", null, { token: b.token, password: `Pw-${randomUUID()}`, profile: profile() })).statusCode).toBe(200);
     expect(await worker(emailCtx(stub)).tick()).toMatchObject({ dead: 1 });
     expect((await emailJob(b.invitation_id))[0]?.last_error).toBe("invitation redeemed");
 

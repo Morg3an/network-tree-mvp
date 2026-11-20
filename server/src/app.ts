@@ -6,6 +6,7 @@ import { authenticateV1, createAuthenticator, type Authenticator } from "./plugi
 import { registerErrorHandling } from "./plugins/errors.js";
 import { registerCorsAndHeaders } from "./plugins/cors.js";
 import { registerAudit } from "./plugins/audit.js";
+import { createPasswordPolicy } from "./security/password.js";
 import { applyBuckets, type RateLimiter } from "./plugins/rate-limit.js";
 import { buildOpenApi } from "./http/openapi.js";
 import { routeDocs } from "./http/route.js";
@@ -105,7 +106,8 @@ export async function buildApp({ env, pools, limiter, replay, now, auth, extraRo
   await payoutsRoutes(app, { pools });
   await payoutDispatchRoutes(app, { env, pools });
   await groupsRoutes(app, { pools });
-  await invitationsRoutes(app, { env, pools, authenticator });
+  const passwordCheck = createPasswordPolicy({ mode: env.PASSWORD_BREACH_CHECK, rangeUrl: env.HIBP_RANGE_URL });
+  await invitationsRoutes(app, { env, pools, authenticator, passwordCheck });
   await webhooksRoutes(app, { env, pools, replay, ...(now ? { now } : {}) });
   if (extraRoutes) await extraRoutes(app);
 

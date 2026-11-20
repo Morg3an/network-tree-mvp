@@ -925,3 +925,21 @@ export type Database = {
     };
   };
 };
+
+/** member_consent row (20261120000000): one immutable row per policy decision. */
+export interface MemberConsent {
+  id: number;
+  member_id: string;
+  policy:
+    | "terms"
+    | "privacy"
+    | "reward_rules"
+    | "acceptable_use"
+    | "age_18"
+    | "invitation_notice"
+    | "marketing_email";
+  version: string;
+  accepted: boolean;
+  source: "signup" | "invitation";
+  recorded_at: string;
+}

@@ -1,7 +1,14 @@
 // frontend/src/routes/join.tsx
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { CheckCircle2, Loader2, Network, ShieldAlert } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock,
+  Loader2,
+  MailOpen,
+  Network,
+  ShieldAlert,
+} from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -17,9 +24,19 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
-import { gatewayEnabled, gatewayRequest } from "@/lib/api";
+import { ApiClientError, gatewayEnabled, gatewayRequest } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/hooks/use-auth";
+import {
+  ConsentFields,
+  RequiredMark,
+} from "@/components/consent/ConsentFields";
+import {
+  consentPayload,
+  consentProfileError,
+  emptyConsentProfile,
+} from "@/lib/policies";
+import { PASSWORD_MIN_CHARS, checkNewPassword } from "@/lib/password-check";
 
 export const Route = createFileRoute("/join")({
   validateSearch: z.object({
@@ -99,6 +116,7 @@ function JoinPage() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [profile, setProfile] = useState(emptyConsentProfile);
   const [submitting, setSubmitting] = useState(false);
   const [joined, setJoined] = useState(false);
 
@@ -116,8 +134,31 @@ function JoinPage() {
       toast.error("This invitation link is no longer valid.");
       return;
     }
+    const consentError = consentProfileError(profile, "invitation");
+    if (consentError) {
+      toast.error(consentError);
+      return;
+    }
+    // A signed-in caller redeems as that account and sets no password.
+    const needsPassword = !user;
     setSubmitting(true);
     try {
+      if (needsPassword) {
+        let verdict;
+        try {
+          verdict = await checkNewPassword(password);
+        } catch (err) {
+          toast.error(
+            (err as Error).message || "Could not check the password.",
+          );
+          return;
+        }
+        if (!verdict.ok) {
+          toast.error(verdict.message ?? "Choose a different password.");
+          return;
+        }
+      }
+      const invitationProfile = consentPayload(profile);
       let data: unknown;
       if (gatewayEnabled()) {
         // A signed-in caller redeems as that account (token sent when a
@@ -126,20 +167,29 @@ function JoinPage() {
           data = await gatewayRequest("/join/redeem", {
             method: "POST",
             auth: "optional",
-            body: password
-              ? { token: token.trim(), password }
-              : { token: token.trim() },
+            body: needsPassword
+              ? { token: token.trim(), password, profile: invitationProfile }
+              : { token: token.trim(), profile: invitationProfile },
           });
         } catch (err) {
+          // The gateway passes only 22023 texts through; give the two
+          // account cases of redeem_invitation their meaning here.
+          const status = err instanceof ApiClientError ? err.status : 0;
           toast.error(
-            (err as Error).message || "This invitation could not be redeemed.",
+            status === 403
+              ? "An account already exists for this email. Sign in with that account, then open the invitation link again."
+              : status === 409
+                ? "This account has already joined the network. Sign in instead."
+                : (err as Error).message ||
+                  "This invitation could not be redeemed.",
           );
           return;
         }
       } else {
         const result = await supabase.rpc("redeem_invitation", {
           p_token: token.trim(),
-          p_password: password,
+          p_password: needsPassword ? password : null,
+          p_profile: invitationProfile,
         });
         if (result.error) {
           toast.error(
@@ -156,7 +206,7 @@ function JoinPage() {
         return;
       }
 
-      toast.success("Welcome to the network! You can now sign in.");
+      toast.success("Your account is created and awaits admin review.");
       setJoined(true);
     } finally {
       setSubmitting(false);
@@ -191,11 +241,20 @@ function JoinPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-              You have joined the network
+              Account created
             </CardTitle>
-            <CardDescription>
-              Your account is ready. Sign in with the email and password you
-              just set.
+            <CardDescription className="space-y-2">
+              <span className="block">
+                Your invitation is redeemed and your account is created. It is
+                undergoing an administrator review for activation.
+              </span>
+              <span className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                <Clock className="h-4 w-4" /> Pending activation
+              </span>
+              <span className="block">
+                Sign in with the email and password you just set. Submitting
+                opportunities and payouts unlock once you are activated.
+              </span>
             </CardDescription>
           </CardHeader>
           <CardFooter>
@@ -254,14 +313,37 @@ function JoinPage() {
         <CardHeader>
           <CardTitle>Join the network</CardTitle>
           <CardDescription>
-            Your invitation is valid. Confirm your email and choose a password
-            to claim it.
+            Your invitation is valid. Fields marked{" "}
+            <span className="text-destructive">*</span> are required.
           </CardDescription>
         </CardHeader>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <CardContent className="space-y-4">
+            <div className="flex gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
+              <MailOpen className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+              <div className="space-y-1">
+                <p className="font-medium">You were invited by a member</p>
+                <p className="text-muted-foreground">
+                  The link works once, for 72 hours, for this address only. The
+                  ledger records who invited you; your inviter earns nothing for
+                  the invitation itself. Read the{" "}
+                  <Link
+                    to="/policies"
+                    hash="invitation_notice"
+                    target="_blank"
+                    className="underline underline-offset-2"
+                  >
+                    Invitation Notice
+                  </Link>
+                  .
+                </p>
+              </div>
+            </div>
             <div className="space-y-2">
-              <Label htmlFor="join-email">Email</Label>
+              <Label htmlFor="join-email">
+                Email
+                <RequiredMark />
+              </Label>
               <Input
                 id="join-email"
                 type="email"
@@ -279,24 +361,38 @@ function JoinPage() {
                 </p>
               )}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="join-password">Password</Label>
-              <Input
-                id="join-password"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
-              />
-            </div>
+            {!user && (
+              <div className="space-y-2">
+                <Label htmlFor="join-password">
+                  Password
+                  <RequiredMark />
+                </Label>
+                <Input
+                  id="join-password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={PASSWORD_MIN_CHARS}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={`At least ${PASSWORD_MIN_CHARS} characters`}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Common passwords and passwords found in known data breaches
+                  are refused (checked without sending your password).
+                </p>
+              </div>
+            )}
+            <ConsentFields
+              source="invitation"
+              value={profile}
+              onChange={setProfile}
+            />
           </CardContent>
           <CardFooter className="flex flex-col gap-2">
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Create my account
+              Accept and create my account
             </Button>
             {loading ? null : user ? (
               <p className="text-xs text-muted-foreground">
@@ -313,11 +409,11 @@ function JoinPage() {
 
 function JoinShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-background px-4 py-10">
       <div className="absolute right-4 top-4">
         <ThemeToggle />
       </div>
-      <div className="w-full max-w-md space-y-6">
+      <div className="w-full max-w-lg space-y-6">
         <div className="flex items-center justify-center gap-2 text-foreground">
           <Network className="h-6 w-6 text-primary" />
           <span className="text-lg font-semibold tracking-tight">

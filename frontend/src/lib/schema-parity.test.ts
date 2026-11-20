@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { mockSupabase } from "./mock-supabase-client";
 import { mockStore, SEED_USERS } from "./mock-data-engine";
+import { POLICY_VERSION } from "./policies";
 
 /* -------------------------------------------------------------------------- */
 /* 1. Live schema: columns per table, derived from the migration SQL           */
@@ -295,6 +296,33 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
     "create_invitation RPC failed while building the mock shape",
   ).toBeNull();
   shapes["invitation"] = await shapeFromSelect("invitation");
+
+  // member_consent (20261120000000): a mock signup records the rows.
+  const signup = await mockSupabase.auth.signUp({
+    email: "parity-consent@example.io",
+    password: "parity-guard-passphrase",
+    options: {
+      data: {
+        signup: {
+          policy_version: POLICY_VERSION,
+          full_name: "Parity Consent",
+          accepted: {
+            terms: true,
+            privacy: true,
+            reward_rules: true,
+            acceptable_use: true,
+            age_18: true,
+          },
+          marketing_email: false,
+        },
+      },
+    },
+  });
+  expect(
+    signup.error,
+    "mock signUp failed while building the mock shape",
+  ).toBeNull();
+  shapes["member_consent"] = await shapeFromSelect("member_consent");
   return shapes;
 }
 
@@ -319,6 +347,7 @@ const TRACKED_TABLES = [
   "payout_destination",
   "payout_tax_record",
   "payout_attempt",
+  "member_consent",
   "rule_config",
 ] as const;
 

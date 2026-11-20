@@ -308,6 +308,32 @@ describe("PUT /v1/payout-destination", () => {
     expect(frozen.json().error.message).toMatch(/Payouts resume at \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(East Africa Time\)/);
   });
 
+  it("an admin's KYC verification ends the waiting period; a later change restarts it in full", async () => {
+    const m = await fresh();
+    await fund(m.memberId, 2000);
+    expect((await call("PUT", "/v1/payout-profile", m.token, { legal_name: "Test Payee", kra_pin: randomKraPin() })).statusCode).toBe(200);
+    const saved = (await call("PUT", "/v1/payout-destination", m.token, { method: "mpesa", phone: "0712 000 111" })).json().data;
+    expect(new Date(saved.payouts_available_at).getTime() - new Date(saved.changed_at).getTime()).toBe(72 * 3_600_000);
+
+    const ok = await call("POST", `/v1/payout-profiles/${m.memberId}/verification`, A1.token, { decision: "verified" });
+    expect(ok.statusCode, ok.body).toBe(200);
+    const after = (await call("GET", "/v1/payout-profile", m.token)).json().data;
+    expect(new Date(after.destination.payouts_available_at).getTime()).toBe(new Date(after.profile.kyc_decided_at).getTime());
+    const id = await requested(m.token, 500);
+    expect((await decide(A1.token, id, "processing")).statusCode).toBe(200);
+
+    // A destination change after the verification keeps the full freeze (takeover protection).
+    const changed = (await call("PUT", "/v1/payout-destination", m.token, { method: "mpesa", phone: "0712 000 222" })).json().data;
+    expect(new Date(changed.payouts_available_at).getTime() - new Date(changed.changed_at).getTime()).toBe(72 * 3_600_000);
+    const frozen = await redeem(m.token, 500);
+    expect(frozen.statusCode).toBe(422);
+    expect(frozen.json().error.message).toMatch(/or as soon as an administrator verifies your payout details\.$/);
+    // The change e-mail context reports the same time.
+    const { rows } = await admin.query<{ c: { payouts_available_at: string; changed_at: string } }>(
+      "select public.payout_destination_email_context($1) as c", [m.memberId]);
+    expect(new Date(rows[0]!.c.payouts_available_at).getTime()).toBe(new Date(changed.payouts_available_at).getTime());
+  });
+
   it("400 for unknown keys or a mixed body; no row, no job", async () => {
     const m = await fresh();
     for (const body of [

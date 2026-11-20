@@ -13,10 +13,17 @@ import {
 } from "./reward-maturity";
 import { planRewardShares, type MemberStatus } from "./reward-split";
 import {
+  POLICY_VERSION,
+  consentItems,
+  consentProfileError,
+  type ConsentProfile,
+} from "./policies";
+import {
   formatEat,
   nairobiDayStart,
   normalizeKePhone,
   payoutDestinationHint,
+  payoutFreezeEndsAt,
 } from "./payout-format";
 
 export function safeUuid(): string {
@@ -62,6 +69,17 @@ export interface MockShareStatusChange {
   cause: string;
   changed_by: string | null;
   changed_at: string;
+}
+
+/** member_consent row (20261120000000): immutable, one per policy. */
+export interface MockConsent {
+  id: number;
+  member_id: string;
+  policy: string;
+  version: string;
+  accepted: boolean;
+  source: "signup" | "invitation";
+  recorded_at: string;
 }
 
 export interface MockInvitation {
@@ -743,6 +761,7 @@ class MockDataStore {
   memberStatuses = new Map<string, MemberStatus>();
   statusHistory: MockStatusChange[] = [];
   shareStatusLog: MockShareStatusChange[] = [];
+  consents: MockConsent[] = [];
   skillVouches: {
     id: string;
     member_id: string;
@@ -839,6 +858,7 @@ class MockDataStore {
     this.memberStatuses = new Map();
     this.statusHistory = [];
     this.shareStatusLog = [];
+    this.consents = [];
     this.notify();
   }
 
@@ -1517,9 +1537,17 @@ class MockDataStore {
     return this.rules["payout_controls"] as never;
   }
 
+  // payout_freeze_ends_at (20261120000000): verification ends the freeze early.
   private freezeEndsAt(dest: MockPayoutDestination): Date {
-    const hours = this.payoutControls()?.destination_freeze_hours ?? 72;
-    return new Date(new Date(dest.changed_at).getTime() + hours * 3600 * 1000);
+    const profile = this.payoutProfiles.find(
+      (p) => p.member_id === dest.member_id,
+    );
+    return payoutFreezeEndsAt(
+      dest.changed_at,
+      this.payoutControls()?.destination_freeze_hours ?? 72,
+      profile?.kyc_status,
+      profile?.kyc_decided_at,
+    );
   }
 
   // RPC: set_payout_profile(p_legal_name, p_kra_pin) — 20261118000000
@@ -2483,6 +2511,117 @@ class MockDataStore {
 
   // RPC: create_invitation. Mirrors the live RPC contract exactly:
   // the raw token is returned once and only its hash is ever stored.
+  // record_member_consent: one row per required policy plus marketing_email.
+  private recordConsent(
+    memberId: string,
+    profile: ConsentProfile,
+    source: "signup" | "invitation",
+  ) {
+    const now = new Date().toISOString();
+    const keys = [...consentItems(source).map((i) => i.key), "marketing_email"];
+    for (const policy of keys) {
+      this.consents.push({
+        id: this.consents.length + 1,
+        member_id: memberId,
+        policy,
+        version: POLICY_VERSION,
+        accepted:
+          policy === "marketing_email"
+            ? profile.marketing_email === true
+            : true,
+        source,
+        recorded_at: now,
+      });
+    }
+  }
+
+  /** A pending member with the consent profile (the signup trigger's effect). */
+  private createPendingMember(
+    email: string,
+    profile: ConsentProfile,
+    source: "signup" | "invitation",
+  ): MockUser {
+    const user: MockUser = {
+      id: safeUuid(),
+      member_id: safeUuid(),
+      email: email.toLowerCase().trim(),
+      full_name: profile.full_name.trim().replace(/\s+/g, " "),
+      role: "member",
+      standing_score: 0,
+      status: "pending",
+    };
+    this.users.push(user);
+    this.recordConsent(user.member_id, profile, source);
+    this.notify();
+    return user;
+  }
+
+  // GoTrue signUp + create_member_on_email_confirmation (20261120000000):
+  // an invalid consent payload creates no member.
+  signUp(email: string, password: string, profile: ConsentProfile | undefined) {
+    const normalized = email.toLowerCase().trim();
+    if (this.users.some((u) => u.email.toLowerCase() === normalized)) {
+      throw new Error("User already registered");
+    }
+    if (password.length < 12) {
+      throw new Error("Password should be at least 12 characters.");
+    }
+    if (!profile || consentProfileError(profile, "signup")) {
+      throw new Error(
+        consentProfileError(profile as ConsentProfile, "signup") ??
+          "Accept every required policy (marked *) to continue",
+      );
+    }
+    return this.createPendingMember(normalized, profile, "signup");
+  }
+
+  // RPC: redeem_invitation(p_token, p_password, p_profile) — 20261120000000.
+  // The mock does not bind tokens; it redeems for the validate mock's address.
+  redeemInvitation(
+    token: string | null | undefined,
+    password: string | null | undefined,
+    profile: ConsentProfile | null | undefined,
+  ) {
+    if (!token) throw new Error("Invalid or expired invitation");
+    const error = profile
+      ? consentProfileError(profile, "invitation")
+      : "Accept every required policy (marked *) to continue";
+    if (error) throw new Error(error);
+    const signedIn = this.currentUser;
+    if (signedIn) {
+      this.recordConsent(
+        signedIn.member_id,
+        profile as ConsentProfile,
+        "invitation",
+      );
+      this.notify();
+      return {
+        success: true as const,
+        member_id: signedIn.member_id,
+        email: signedIn.email,
+        joined_via_invitation_id: null,
+      };
+    }
+    if ((password ?? "").length < 12) {
+      throw new Error("Choose a password of at least 12 characters");
+    }
+    const email = "newmember@networktree.io";
+    if (this.users.some((u) => u.email === email)) {
+      throw new Error("Invalid or expired invitation");
+    }
+    const user = this.createPendingMember(
+      email,
+      profile as ConsentProfile,
+      "invitation",
+    );
+    return {
+      success: true as const,
+      member_id: user.member_id,
+      email,
+      joined_via_invitation_id: null,
+    };
+  }
+
   createInvitation(email: string, callerAuthId?: string) {
     const authId = callerAuthId ?? this.currentUser?.id;
     const caller = this.users.find((u) => u.id === authId);

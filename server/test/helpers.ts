@@ -23,6 +23,8 @@ export const LOCAL_DEFAULTS: Record<string, string> = {
   CORS_ORIGINS: "http://localhost:8080",
   // Project Redis (docker: network-tree-redis on 6380; CI service maps the same port).
   REDIS_URL: "redis://127.0.0.1:6380",
+  // Never call the real breach API from tests (password-policy.test.ts uses a local fake).
+  PASSWORD_BREACH_CHECK: "disabled",
 };
 
 export function testRedis(): Redis {

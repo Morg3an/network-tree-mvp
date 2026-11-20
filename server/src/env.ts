@@ -167,6 +167,25 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => v || undefined)
     .pipe(z.string().min(32, "must be at least 32 characters (openssl rand -hex 24)").optional()),
+  /**
+   * Breach check for new passwords (join, POST /v1/password-check): `hibp`
+   * queries the Have I Been Pwned range API (k-anonymity, fails open);
+   * `disabled` keeps only the length and common-password rules.
+   */
+  PASSWORD_BREACH_CHECK: z.enum(["hibp", "disabled"]).default("hibp"),
+  HIBP_RANGE_URL: z
+    .url()
+    .default("https://api.pwnedpasswords.com/range/")
+    .superRefine((value, ctx) => {
+      const url = new URL(value);
+      const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+      if (url.protocol !== "https:" && !local) {
+        ctx.addIssue({ code: "custom", message: "must use https (http only for localhost)" });
+      }
+      if (!value.endsWith("/") || url.username || url.password || url.search || url.hash) {
+        ctx.addIssue({ code: "custom", message: "must be a bare base URL ending in /" });
+      }
+    }),
 }).superRefine((env, ctx) => {
   if (env.NODE_ENV === "production" && env.PAYOUT_DISPATCH === "intasend" && isIntasendSandbox(env.INTASEND_BASE_URL)) {
     ctx.addIssue({ code: "custom", path: ["INTASEND_BASE_URL"], message: "is the sandbox host; production needs the live API" });

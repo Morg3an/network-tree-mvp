@@ -51,7 +51,7 @@ function blockingReason(
   if (!setup.destination)
     return "Add a payout destination before requesting a payout.";
   if (new Date(setup.destination.payouts_available_at).getTime() > Date.now())
-    return `Your payout destination changed recently. Payouts resume ${new Date(setup.destination.payouts_available_at).toLocaleString()}.`;
+    return `Your payout destination changed recently. Payouts resume when an administrator verifies your payout details, or at the latest ${new Date(setup.destination.payouts_available_at).toLocaleString()}.`;
   return null;
 }
 

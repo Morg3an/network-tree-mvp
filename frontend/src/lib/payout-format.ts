@@ -59,3 +59,24 @@ export const KRA_PIN_PATTERN = /^[AP][0-9]{9}[A-Z]$/;
 
 /** The payment reference format process_redemption_request enforces. */
 export const PAYMENT_REFERENCE_PATTERN = /^[A-Z0-9][A-Z0-9/-]{5,39}$/;
+
+/**
+ * Port of payout_freeze_ends_at (20261120000000): a destination's freeze ends
+ * after `freezeHours`, or earlier when an admin verified the payout profile
+ * at or after the destination change. A change after verification waits the
+ * full freeze.
+ */
+export function payoutFreezeEndsAt(
+  changedAt: string | Date,
+  freezeHours: number | null | undefined,
+  kycStatus: string | null | undefined,
+  kycDecidedAt: string | Date | null | undefined,
+): Date {
+  const changed = new Date(changedAt).getTime();
+  const full = changed + (freezeHours ?? 72) * 3600 * 1000;
+  if (kycStatus === "verified" && kycDecidedAt) {
+    const decided = new Date(kycDecidedAt).getTime();
+    if (decided >= changed) return new Date(Math.min(full, decided));
+  }
+  return new Date(full);
+}

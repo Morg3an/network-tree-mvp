@@ -4,6 +4,7 @@
 // and routes, backed by the in-memory MockDataEngine.
 
 import { mockStore, type MockUser } from "./mock-data-engine";
+import type { ConsentProfile } from "./policies";
 
 type AuthListener = (event: string, session: MockSession | null) => void;
 
@@ -318,6 +319,15 @@ class MockQueryBuilder {
           : [];
         break;
 
+      // Own + admin (RLS member_consent_select_own / _select_admin).
+      case "member_consent":
+        rows = mockStore.consents
+          .filter(
+            (c) => mockStore.isAdmin(curAuthId) || c.member_id === curMemberId,
+          )
+          .map((c) => ({ ...c }));
+        break;
+
       // Admin only (RLS payout_tax_record_select_admin).
       case "payout_tax_record":
         rows = mockStore.isAdmin(curAuthId)
@@ -524,14 +534,61 @@ export class MockSupabaseClient {
       this.authListeners.forEach((l) => l("SIGNED_IN", session));
       return { data: { session, user: session?.user }, error: null };
     },
-    signInWithOtp: async ({ email }: { email: string }) => {
+    signInWithOtp: async ({
+      email,
+      options,
+    }: {
+      email: string;
+      options?: { shouldCreateUser?: boolean; emailRedirectTo?: string };
+    }) => {
       const user = mockStore.users.find(
         (u) => u.email.toLowerCase() === email.toLowerCase().trim(),
       );
+      if (!user && options?.shouldCreateUser === false) {
+        // GoTrue's answer for an unknown address with shouldCreateUser:false.
+        return {
+          data: {},
+          error: {
+            message: "Signups not allowed for otp",
+            code: "otp_disabled",
+          },
+        };
+      }
       if (user) {
         mockStore.setCurrentUser(user);
       }
       return { data: {}, error: null };
+    },
+    signUp: async ({
+      email,
+      password,
+      options,
+    }: {
+      email: string;
+      password: string;
+      options?: {
+        data?: { signup?: ConsentProfile };
+        emailRedirectTo?: string;
+      };
+    }) => {
+      try {
+        const user = mockStore.signUp(email, password, options?.data?.signup);
+        mockStore.setCurrentUser(user);
+        const session = userToSession(user);
+        this.authListeners.forEach((l) => l("SIGNED_IN", session));
+        return {
+          data: {
+            session,
+            user: session ? { ...session.user, identities: [{}] } : null,
+          },
+          error: null,
+        };
+      } catch (err) {
+        return {
+          data: { session: null, user: null },
+          error: { message: (err as Error).message },
+        };
+      }
     },
     signOut: async () => {
       mockStore.setCurrentUser(null);
@@ -724,10 +781,11 @@ export class MockSupabaseClient {
 
         case "redeem_invitation":
           return {
-            data: {
-              success: true,
-              member_id: "d1111111-1111-4111-d111-111111111111",
-            },
+            data: mockStore.redeemInvitation(
+              args?.["p_token"] as string | undefined,
+              args?.["p_password"] as string | null | undefined,
+              args?.["p_profile"] as ConsentProfile | null | undefined,
+            ),
             error: null,
           };
 
