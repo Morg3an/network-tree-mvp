@@ -324,6 +324,51 @@ export type Database = {
         Update: Record<string, never>;
         Relationships: [];
       };
+      payout_attempt: {
+        // Stage 2 (20261119000000): one IntaSend send of a processing request.
+        Row: {
+          id: string;
+          request_id: string;
+          attempt_no: number;
+          provider: "intasend";
+          channel: "MPESA-B2C" | "PESALINK";
+          bank_code: string | null;
+          amount: number;
+          currency: string;
+          idempotency_key: string;
+          destination_version: number;
+          destination_hint: string;
+          legal_name: string;
+          kra_pin: string;
+          dispatched_by: string;
+          status:
+            "queued" | "sending" | "sent" | "succeeded" | "failed" | "unknown";
+          name_check: "match" | "mismatch" | "unverified" | null;
+          validated_name: string | null;
+          tracking_id: string | null;
+          file_id: string | null;
+          transaction_id: string | null;
+          batch_status_code: string | null;
+          tx_status_code: string | null;
+          status_description: string | null;
+          provider_reference: string | null;
+          provider_account_name: string | null;
+          charge: number | null;
+          payment_reference: string | null;
+          failure_reason: string | null;
+          last_checked_at: string | null;
+          settled_at: string | null;
+          resolved_by: string | null;
+          resolved_at: string | null;
+          resolution_note: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        // Written only by dispatch_payout, resolve_payout_attempt and the worker; admin SELECT only.
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [];
+      };
       status_history: {
         Row: {
           id: string;
@@ -834,6 +879,19 @@ export type Database = {
           p_status: string;
           p_reason?: string | null;
           p_payment_reference?: string | null;
+        };
+        Returns: Json;
+      };
+      dispatch_payout: {
+        Args: { p_request_id: string; p_bank_code?: string | null };
+        Returns: Json;
+      };
+      resolve_payout_attempt: {
+        Args: {
+          p_attempt_id: string;
+          p_outcome: string;
+          p_payment_reference?: string | null;
+          p_note: string;
         };
         Returns: Json;
       };

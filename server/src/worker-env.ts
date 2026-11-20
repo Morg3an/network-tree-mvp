@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { z } from "zod";
-import { dbUrl } from "./env.js";
+import { dbUrl, intasendBaseUrl, isIntasendSandbox } from "./env.js";
 import { parseSealPrivateKey } from "./crypto/seal.js";
 
 /**
@@ -52,6 +52,15 @@ const WorkerEnvSchema = z
     APP_BASE_URL: z.url().optional(),
     /** PEM or base64 PKCS#8 RSA ≥ 3072 bits; pair of the gateway's INVITE_SEAL_PUBLIC_KEY. Worker only. */
     INVITE_SEAL_PRIVATE_KEY: optionalText,
+
+    /** Payouts stage 2: disabled → payout.* jobs are never claimed by this worker. */
+    PAYOUT_DISPATCH: z.enum(["disabled", "intasend"]).default("disabled"),
+    INTASEND_BASE_URL: intasendBaseUrl,
+    /** ISSecretKey_test_… / ISSecretKey_live_…. Worker only; never on the gateway, never in VITE_*. */
+    INTASEND_SECRET_KEY: optionalText,
+    INTASEND_TIMEOUT_MS: z.coerce.number().int().min(2000).max(60_000).default(15_000),
+    /** How often sent attempts get a status query (the webhook only speeds this up). */
+    PAYOUT_POLL_SEC: z.coerce.number().int().min(10).max(3600).default(60),
   })
   .superRefine((env, ctx) => {
     const url = new URL(env.ERPNEXT_URL);
@@ -60,6 +69,16 @@ const WorkerEnvSchema = z
       ctx.addIssue({ code: "custom", path: ["ERPNEXT_URL"], message: "must use https in production" });
     } else if (url.protocol !== "https:" && !local) {
       ctx.addIssue({ code: "custom", path: ["ERPNEXT_URL"], message: "must use https (http only for localhost)" });
+    }
+    if (env.PAYOUT_DISPATCH === "intasend") {
+      if (!env.INTASEND_SECRET_KEY) {
+        ctx.addIssue({ code: "custom", path: ["INTASEND_SECRET_KEY"], message: "required when PAYOUT_DISPATCH=intasend" });
+      } else if (env.NODE_ENV === "production" && /_test_/.test(env.INTASEND_SECRET_KEY)) {
+        ctx.addIssue({ code: "custom", path: ["INTASEND_SECRET_KEY"], message: "is a sandbox key; production needs a live key" });
+      }
+      if (env.NODE_ENV === "production" && isIntasendSandbox(env.INTASEND_BASE_URL)) {
+        ctx.addIssue({ code: "custom", path: ["INTASEND_BASE_URL"], message: "is the sandbox host; production needs the live API" });
+      }
     }
     if (env.EMAIL_TRANSPORT === "disabled") return;
     if (!env.INVITE_SEAL_PRIVATE_KEY) {

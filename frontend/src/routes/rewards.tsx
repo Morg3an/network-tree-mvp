@@ -18,6 +18,7 @@ import {
   Gift,
   History,
   Loader2,
+  Send,
   ShieldAlert,
   TrendingUp,
   Wallet,
@@ -45,8 +46,13 @@ import {
   useLiquidStanding,
   useAdminRedemptions,
   useMyRedemptions,
+  useDispatchPayout,
+  usePayoutDispatchInfo,
   useProcessRedemption,
+  useResolvePayoutAttempt,
   type AdminRedemptionRow,
+  type PayoutAttemptSummary,
+  type PayoutDispatchInfo,
   type RedemptionRow,
 } from "@/hooks/use-redemptions";
 import { PAYMENT_REFERENCE_PATTERN } from "@/lib/payout-format";
@@ -362,10 +368,13 @@ export function StatusBadge({ status }: { status: string }) {
  * destination, the freeze and the global daily cap; then the admin sends the
  * money off-platform and marks the request paid with the M-Pesa or bank
  * transaction code, which writes the 7-year tax record. The requester can
- * never decide their own request (409 maker_checker).
+ * never decide their own request (409 maker_checker). Stage 2: an approved
+ * request can instead be sent through IntaSend (a payout_attempt); while that
+ * attempt is live, Mark paid and Reject are hidden and Resolve records it.
  */
 function AdminPayoutQueue() {
   const { data: redemptions, isLoading, error } = useAdminRedemptions();
+  const { data: dispatch } = usePayoutDispatchInfo();
 
   const open = (redemptions ?? []).filter(
     (r) => r.status === "pending" || r.status === "processing",
@@ -379,9 +388,9 @@ function AdminPayoutQueue() {
           Payout queue (admin)
         </CardTitle>
         <CardDescription>
-          Approve a request, send the money to the destination shown, then mark
-          it paid with the transaction code. Rejecting returns the points to the
-          member.
+          Approve a request, then send it through IntaSend (when enabled) or
+          send the money yourself and mark it paid with the transaction code.
+          Rejecting returns the points to the member.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -398,7 +407,9 @@ function AdminPayoutQueue() {
             No open payout requests.
           </p>
         ) : (
-          open.map((r) => <PayoutQueueRow key={r.id} row={r} />)
+          open.map((r) => (
+            <PayoutQueueRow key={r.id} row={r} dispatch={dispatch} />
+          ))
         )}
       </CardContent>
     </Card>
@@ -413,11 +424,22 @@ function sendTo(row: AdminRedemptionRow): string {
     : `${d.bank_name ?? ""} · ${d.account_number ?? ""} · ${d.account_name ?? ""}`;
 }
 
-function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
+function PayoutQueueRow({
+  row,
+  dispatch,
+}: {
+  row: AdminRedemptionRow;
+  dispatch: PayoutDispatchInfo | undefined;
+}) {
   const processRedemption = useProcessRedemption();
   const [reference, setReference] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+
+  const attempt = row.latest_attempt ?? null;
+  // A live attempt (anything but failed) owns the request: the database
+  // refuses a manual paid/rejected decision until it is resolved.
+  const liveAttempt = attempt && attempt.status !== "failed" ? attempt : null;
 
   const normalizedRef = reference.trim().toUpperCase();
   const refValid = PAYMENT_REFERENCE_PATTERN.test(normalizedRef);
@@ -480,6 +502,8 @@ function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
         <StatusBadge status={row.status} />
       </div>
 
+      {attempt && <PayoutAttemptStatus attempt={attempt} />}
+
       {problems.map((p) => (
         <p
           key={p}
@@ -507,7 +531,13 @@ function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
             Approve
           </Button>
         )}
-        {row.status === "processing" && (
+        {row.status === "processing" &&
+          !liveAttempt &&
+          dispatch?.enabled === true &&
+          !legacy &&
+          !stale &&
+          kycOk && <SendViaIntasend row={row} dispatch={dispatch} />}
+        {row.status === "processing" && !liveAttempt && (
           <>
             <Input
               aria-label="Payment reference"
@@ -533,7 +563,7 @@ function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
             </Button>
           </>
         )}
-        {!rejecting ? (
+        {liveAttempt ? null : !rejecting ? (
           <Button
             size="sm"
             variant="outline"
@@ -577,12 +607,15 @@ function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
             </Button>
           </>
         )}
-        {row.status === "processing" && reference.length > 0 && !refValid && (
-          <p className="w-full text-xs text-muted-foreground">
-            6 to 40 letters, digits, "/" or "-", starting with a letter or
-            digit.
-          </p>
-        )}
+        {row.status === "processing" &&
+          !liveAttempt &&
+          reference.length > 0 &&
+          !refValid && (
+            <p className="w-full text-xs text-muted-foreground">
+              6 to 40 letters, digits, "/" or "-", starting with a letter or
+              digit.
+            </p>
+          )}
         {!kycOk && row.kyc_status === "pending" && (
           <Link
             to="/rewards"
@@ -594,6 +627,238 @@ function PayoutQueueRow({ row }: { row: AdminRedemptionRow }) {
         )}
       </div>
     </div>
+  );
+}
+
+const ATTEMPT_LABEL: Record<PayoutAttemptSummary["status"], string> = {
+  queued: "queued for the worker",
+  sending: "being sent",
+  sent: "sent, waiting for IntaSend",
+  succeeded: "IntaSend reports success",
+  failed: "failed",
+  unknown: "outcome unknown: check the IntaSend dashboard",
+};
+
+/** Status line of the newest IntaSend attempt, plus the Resolve form. */
+function PayoutAttemptStatus({ attempt }: { attempt: PayoutAttemptSummary }) {
+  const settled = attempt.settled_at != null;
+  const resolvable =
+    attempt.status === "queued" ||
+    attempt.status === "unknown" ||
+    (attempt.status === "succeeded" && !settled);
+
+  return (
+    <div className="space-y-1.5 rounded-md border border-dashed px-2.5 py-2 text-xs">
+      <p className="flex flex-wrap items-center gap-1.5">
+        <Send className="h-3.5 w-3.5 text-primary" />
+        <span className="font-medium">
+          IntaSend attempt {attempt.attempt_no} ({attempt.channel}):
+        </span>
+        <span>
+          {settled ? "paid" : ATTEMPT_LABEL[attempt.status]}
+          {attempt.status === "queued" ||
+          attempt.status === "sending" ||
+          attempt.status === "sent" ? (
+            <Loader2 className="ml-1 inline h-3 w-3 animate-spin" />
+          ) : null}
+        </span>
+      </p>
+      <p className="text-muted-foreground tabular-nums">
+        {attempt.amount.toLocaleString()} {attempt.currency}
+        {attempt.transaction_id
+          ? ` · transaction ${attempt.transaction_id}`
+          : ""}
+        {attempt.status_description ? ` · ${attempt.status_description}` : ""}
+        {attempt.payment_reference
+          ? ` · reference ${attempt.payment_reference}`
+          : ""}
+      </p>
+      {attempt.name_check && (
+        <p
+          className={
+            attempt.name_check === "mismatch"
+              ? "text-destructive"
+              : "text-muted-foreground"
+          }
+        >
+          Name check: {attempt.name_check}
+          {attempt.provider_account_name
+            ? ` (account holder: ${attempt.provider_account_name})`
+            : attempt.name_check === "unverified"
+              ? " (IntaSend reported no account name; compare it with the legal name before recording the payout)"
+              : ""}
+        </p>
+      )}
+      {attempt.failure_reason && (
+        <p className="text-amber-600 dark:text-amber-400">
+          {attempt.status === "failed" ? "Failed: " : "Note: "}
+          {attempt.failure_reason}
+          {attempt.status === "failed"
+            ? ". The request stays approved: send it again or reject it."
+            : ""}
+        </p>
+      )}
+      {resolvable && <ResolveAttemptForm attempt={attempt} />}
+    </div>
+  );
+}
+
+function ResolveAttemptForm({ attempt }: { attempt: PayoutAttemptSummary }) {
+  const resolve = useResolvePayoutAttempt();
+  const outcomes: ("paid" | "failed")[] =
+    attempt.status === "queued"
+      ? ["failed"]
+      : attempt.status === "unknown"
+        ? ["paid", "failed"]
+        : ["paid"];
+  const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<"paid" | "failed">(
+    outcomes[0] ?? "paid",
+  );
+  const [note, setNote] = useState("");
+  const [reference, setReference] = useState("");
+
+  const normalizedRef = reference.trim().toUpperCase();
+  const defaultRef =
+    attempt.transaction_id && /^[A-Za-z0-9]{1,36}$/.test(attempt.transaction_id)
+      ? `IS-${attempt.transaction_id.toUpperCase()}`
+      : null;
+  const refOk =
+    outcome === "failed" ||
+    (normalizedRef.length === 0
+      ? defaultRef !== null
+      : PAYMENT_REFERENCE_PATTERN.test(normalizedRef));
+  const noteOk = note.trim().length >= 10 && note.trim().length <= 1000;
+
+  if (!open) {
+    return (
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        {attempt.status === "queued" ? "Cancel attempt" : "Resolve"}
+      </Button>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {outcomes.length > 1 && (
+        <select
+          aria-label="Outcome"
+          className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+          value={outcome}
+          onChange={(e) => setOutcome(e.target.value as "paid" | "failed")}
+        >
+          <option value="paid">The money arrived (paid)</option>
+          <option value="failed">Nothing was sent (failed)</option>
+        </select>
+      )}
+      {outcome === "paid" && (
+        <Input
+          aria-label="Payment reference"
+          placeholder={
+            defaultRef
+              ? `Reference (default ${defaultRef})`
+              : "Transaction code"
+          }
+          value={reference}
+          onChange={(e) => setReference(e.target.value)}
+          className="h-8 w-56 text-xs"
+        />
+      )}
+      <Input
+        aria-label="What you checked"
+        placeholder="What you checked in the IntaSend dashboard (10+ characters)"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        className="h-8 w-72 text-xs"
+      />
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={resolve.isPending || !noteOk || !refOk}
+        onClick={() =>
+          resolve.mutate({
+            attemptId: attempt.id,
+            outcome,
+            note,
+            ...(outcome === "paid" && normalizedRef
+              ? { paymentReference: normalizedRef }
+              : {}),
+          })
+        }
+      >
+        {resolve.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {outcome === "paid" ? "Record as paid" : "Mark failed"}
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={resolve.isPending}
+        onClick={() => setOpen(false)}
+      >
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+/** "Send via IntaSend" for an approved request without a live attempt. */
+function SendViaIntasend({
+  row,
+  dispatch,
+}: {
+  row: AdminRedemptionRow;
+  dispatch: PayoutDispatchInfo;
+}) {
+  const send = useDispatchPayout();
+  const bank = row.destination?.method === "bank";
+  const [bankCode, setBankCode] = useState("");
+
+  if (bank && dispatch.banksUnavailable) {
+    return (
+      <p className="w-full text-xs text-muted-foreground">
+        IntaSend's bank list is unavailable right now; reload to send this bank
+        payout, or pay it manually.
+      </p>
+    );
+  }
+
+  return (
+    <>
+      {bank && (
+        <select
+          aria-label={`IntaSend bank for ${row.destination?.bank_name ?? "the member"}`}
+          className="h-8 max-w-56 rounded-md border border-input bg-background px-2 text-xs"
+          value={bankCode}
+          onChange={(e) => setBankCode(e.target.value)}
+        >
+          <option value="">
+            Bank ({row.destination?.bank_name ?? "as saved by the member"})
+          </option>
+          {dispatch.banks.map((b) => (
+            <option key={`${b.bank_code}-${b.bank_name}`} value={b.bank_code}>
+              {b.bank_name}
+            </option>
+          ))}
+        </select>
+      )}
+      <Button
+        size="sm"
+        disabled={send.isPending || (bank && bankCode === "")}
+        onClick={() =>
+          send.mutate({
+            requestId: row.id,
+            ...(bank ? { bankCode } : {}),
+          })
+        }
+      >
+        {send.isPending ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Send className="h-3.5 w-3.5" />
+        )}
+        Send via IntaSend
+      </Button>
+    </>
   );
 }
 

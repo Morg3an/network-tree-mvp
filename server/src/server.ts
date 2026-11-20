@@ -29,6 +29,9 @@ const app = await buildApp({
 });
 if (!env.ERPNEXT_WEBHOOK_SECRET) app.log.warn("ERPNEXT_WEBHOOK_SECRET unset: /v1/webhooks/erpnext/* answer 503");
 if (!env.inviteSealKey) app.log.warn("INVITE_SEAL_PUBLIC_KEY unset: invitations are created without e-mail");
+if (env.PAYOUT_DISPATCH === "intasend" && !env.INTASEND_WEBHOOK_CHALLENGE) {
+  app.log.warn("INTASEND_WEBHOOK_CHALLENGE unset: /v1/webhooks/intasend answers 503 (the worker still polls payout status)");
+}
 if (env.RATE_LIMIT_MODE === "monitor") app.log.warn("rate limits in MONITOR mode: exceeding requests are logged, not rejected");
 
 const shutdown = async (signal: string) => {

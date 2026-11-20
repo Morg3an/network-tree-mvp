@@ -77,6 +77,25 @@ describe("worker env", () => {
     expect(loadWorkerEnv({ ...base, ERPNEXT_URL: "http://127.0.0.1:8000" }).ERPNEXT_URL).toBe("http://127.0.0.1:8000");
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: "production", ERPNEXT_URL: "http://127.0.0.1:8000" })).toThrow(/https in production/);
   });
+  it("IntaSend dispatch needs a secret key; production refuses a test key and the sandbox host", () => {
+    const on = { ...base, PAYOUT_DISPATCH: "intasend" };
+    expect(() => loadWorkerEnv(on)).toThrow(/INTASEND_SECRET_KEY: required when PAYOUT_DISPATCH=intasend/);
+    const testKey = `ISSecretKey_test_${"0".repeat(8)}`;
+    expect(loadWorkerEnv({ ...on, INTASEND_SECRET_KEY: testKey }).INTASEND_BASE_URL).toMatch(/sandbox\.intasend\.com/);
+    const prod = { ...on, NODE_ENV: "production", INTASEND_BASE_URL: "https://payment.intasend.com/api/v1" };
+    let message = "";
+    try {
+      loadWorkerEnv({ ...prod, INTASEND_SECRET_KEY: testKey });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/INTASEND_SECRET_KEY: is a sandbox key/);
+    expect(message).not.toContain(testKey);
+    expect(() =>
+      loadWorkerEnv({ ...prod, INTASEND_SECRET_KEY: "ISSecretKey_live_x", INTASEND_BASE_URL: "https://sandbox.intasend.com/api/v1" }),
+    ).toThrow(/INTASEND_BASE_URL: is the sandbox host/);
+    expect(loadWorkerEnv({ ...prod, INTASEND_SECRET_KEY: "ISSecretKey_live_x" }).PAYOUT_DISPATCH).toBe("intasend");
+  });
   it("does not echo the API secret on errors", () => {
     let message = "";
     try {

@@ -242,6 +242,36 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
   shapes["payout_tax_record"] = await shapeFromSelect("payout_tax_record");
   mockStore.setCurrentUser(partnerSeed);
 
+  // Stage 2 (migration 20261119000000): a second request, approved, then
+  // sent through the mock IntaSend so the admin-only attempt table has a row.
+  const second = await mockSupabase.rpc("request_redemption", {
+    request_amount: 1000,
+    currency_code: null,
+  });
+  expect((second as { error: unknown }).error).toBeNull();
+  const secondId = (second as { data: { request_id: string } }).data.request_id;
+  mockStore.setCurrentUser(TEST_AS_ADMIN ?? null);
+  for (const [fn, args] of [
+    [
+      "process_redemption_request",
+      {
+        p_request_id: secondId,
+        p_status: "processing",
+        p_reason: null,
+        p_payment_reference: null,
+      },
+    ],
+    ["dispatch_payout", { p_request_id: secondId, p_bank_code: null }],
+  ] as const) {
+    const res = await mockSupabase.rpc(fn, args);
+    expect(
+      (res as { error: unknown }).error,
+      `${fn} failed while building the mock shape`,
+    ).toBeNull();
+  }
+  shapes["payout_attempt"] = await shapeFromSelect("payout_attempt");
+  mockStore.setCurrentUser(partnerSeed);
+
   // Phase 1b tables (migration 20261102000000): the catalogue plus a live
   // join request so the membership projection has rows to derive from.
   shapes["group"] = await shapeFromSelect("group");
@@ -288,6 +318,7 @@ const TRACKED_TABLES = [
   "member_payout_profile",
   "payout_destination",
   "payout_tax_record",
+  "payout_attempt",
   "rule_config",
 ] as const;
 

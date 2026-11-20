@@ -27,8 +27,15 @@ type CashRedemptionRule = {
 };
 
 export function RedeemStandingPanel() {
-  const { totalAccrued, pointsDeducted, liquidStanding, isLoading, error } =
-    useLiquidStanding();
+  const {
+    totalAccrued,
+    pointsDeducted,
+    liquidStanding,
+    maturingBalance,
+    nextMaturity,
+    isLoading,
+    error,
+  } = useLiquidStanding();
   const { data: rules } = useActiveRules();
   const { data: redemptions, isLoading: redemptionsLoading } =
     useMyRedemptions();
@@ -40,6 +47,9 @@ export function RedeemStandingPanel() {
   const minPoints = cash?.min_points ?? 0;
   const currencyDefault = rules ? rules["currency_default"] : null;
   const currency = typeof currencyDefault === "string" ? currencyDefault : "—";
+  const maturity = rules?.["reward_maturity"] as
+    { business_days?: number } | undefined;
+  const maturityDays = maturity?.business_days ?? 10;
 
   const statusBadgeVariant = (s: string) =>
     s === "paid"
@@ -89,6 +99,28 @@ export function RedeemStandingPanel() {
                     {Math.round(liquidStanding).toLocaleString()}
                   </p>
                 </div>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <p>
+                  New reward points mature {maturityDays} Nairobi business days
+                  after the value event is confirmed; only matured points can be
+                  cashed out.{" "}
+                  {maturingBalance > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums">
+                        {Math.round(maturingBalance).toLocaleString()}
+                      </span>{" "}
+                      points are still maturing
+                      {nextMaturity &&
+                        `; the next become available ${new Date(nextMaturity).toLocaleString()}`}
+                      .
+                    </>
+                  ) : (
+                    "None of your points are waiting right now."
+                  )}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">

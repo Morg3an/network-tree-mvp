@@ -311,6 +311,13 @@ class MockQueryBuilder {
           .map((d) => ({ ...d }));
         break;
 
+      // Admin only (RLS payout_attempt_select_admin, 20261119000000).
+      case "payout_attempt":
+        rows = mockStore.isAdmin(curAuthId)
+          ? mockStore.payoutAttempts.map((a) => ({ ...a }))
+          : [];
+        break;
+
       // Admin only (RLS payout_tax_record_select_admin).
       case "payout_tax_record":
         rows = mockStore.isAdmin(curAuthId)
@@ -638,6 +645,26 @@ export class MockSupabaseClient {
               args?.["p_status"] as "processing" | "paid" | "rejected",
               args?.["p_reason"] as string | undefined,
               args?.["p_payment_reference"] as string | undefined,
+            ),
+            error: null,
+          };
+
+        case "dispatch_payout":
+          return {
+            data: mockStore.dispatchPayout(
+              args?.["p_request_id"] as string,
+              args?.["p_bank_code"] as string | null | undefined,
+            ),
+            error: null,
+          };
+
+        case "resolve_payout_attempt":
+          return {
+            data: mockStore.resolvePayoutAttempt(
+              args?.["p_attempt_id"] as string,
+              args?.["p_outcome"] as string,
+              args?.["p_payment_reference"] as string | null | undefined,
+              args?.["p_note"] as string | null | undefined,
             ),
             error: null,
           };

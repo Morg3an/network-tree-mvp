@@ -2,6 +2,7 @@ import type pg from "pg";
 import { ErpnextError, type Doc, type ErpnextClient } from "../integrations/erpnext/client.js";
 import type { Log } from "./log.js";
 import type { EmailContext } from "./invitation-email.js";
+import type { PayoutContext } from "./payout-dispatch.js";
 
 /**
  * Outbox job handlers. Every handler is idempotent and safe to re-run after
@@ -26,6 +27,8 @@ export interface JobContext {
   writebackDisabled: boolean;
   /** Set when EMAIL_TRANSPORT ≠ disabled; otherwise `email.invitation` jobs stay queued. */
   email?: EmailContext | undefined;
+  /** Set when PAYOUT_DISPATCH=intasend; otherwise `payout.*` jobs stay queued. */
+  payout?: PayoutContext | undefined;
 }
 
 /** Will not succeed on retry (bad data/state): the job is dead-lettered. */

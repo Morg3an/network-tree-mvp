@@ -4,6 +4,8 @@ import { EmailError } from "../email/transport.js";
 import { sendInvitationEmail } from "./invitation-email.js";
 import { sendPayoutDestinationEmail } from "./payout-email.js";
 import { reconcileConvertedOpportunities, type ReconcileResult } from "./reconcile.js";
+import { checkPayout, DeferJobError, dispatchPayout } from "./payout-dispatch.js";
+import { IntasendError } from "../integrations/intasend/client.js";
 
 export interface WorkerOptions {
   batch: number;
@@ -25,6 +27,8 @@ interface ClaimedJob {
 /** Kinds that talk to ERPNext: not claimed while the circuit is open. */
 export const CRM_KINDS = ["crm.create_opportunity", "crm.push_standing"] as const;
 export const EMAIL_KINDS = ["email.invitation", "email.payout_destination_changed"] as const;
+/** Claimed only when PAYOUT_DISPATCH=intasend (ctx.payout set). */
+export const PAYOUT_KINDS = ["payout.dispatch", "payout.check"] as const;
 
 export interface TickResult {
   claimed: number;
@@ -49,7 +53,9 @@ export function errorSummary(err: unknown): string {
     err instanceof ErpnextError ||
     err instanceof PermanentJobError ||
     err instanceof LockBusyError ||
-    err instanceof EmailError
+    err instanceof EmailError ||
+    err instanceof IntasendError ||
+    err instanceof DeferJobError
   ) {
     return err.message;
   }
@@ -62,6 +68,7 @@ export function errorSummary(err: unknown): string {
 
 export function createWorker(ctx: JobContext, opts: WorkerOptions) {
   const email = ctx.email;
+  const payout = ctx.payout;
   const handlers: Record<string, (job: ClaimedJob) => Promise<string>> = {
     "crm.create_opportunity": (j) => createOpportunity(ctx, String(j.payload["tracker_id"] ?? "")),
     "crm.push_standing": (j) => pushStanding(ctx, String(j.payload["member_id"] ?? "")),
@@ -71,14 +78,27 @@ export function createWorker(ctx: JobContext, opts: WorkerOptions) {
       "email.payout_destination_changed": (j: ClaimedJob) =>
         sendPayoutDestinationEmail({ ...ctx, email }, String(j.payload["member_id"] ?? ""), Number(j.payload["version"])),
     }),
+    ...(payout && {
+      "payout.dispatch": (j: ClaimedJob) => dispatchPayout({ ...ctx, payout }, String(j.payload["attempt_id"] ?? "")),
+      "payout.check": (j: ClaimedJob) => checkPayout({ ...ctx, payout }, String(j.payload["attempt_id"] ?? "")),
+    }),
   };
 
   async function settle(job: ClaimedJob, err: unknown): Promise<"retried" | "dead"> {
     const summary = errorSummary(err);
     let status: string | null;
-    if (err instanceof LockBusyError || (err instanceof ErpnextError && err.excType === "CircuitOpen")) {
+    if (
+      err instanceof LockBusyError ||
+      err instanceof DeferJobError ||
+      (err instanceof ErpnextError && err.excType === "CircuitOpen")
+    ) {
       // The job never ran: give the attempt back.
-      const wait = err instanceof LockBusyError ? 5 : Math.ceil(ctx.erp.breaker.remainingMs() / 1000) + 1;
+      const wait =
+        err instanceof LockBusyError
+          ? 5
+          : err instanceof DeferJobError
+            ? err.retryInSec
+            : Math.ceil(ctx.erp.breaker.remainingMs() / 1000) + 1;
       status = await fail(job, summary, wait, false, false);
     } else {
       const pgCode = (err as { code?: unknown }).code;
@@ -113,7 +133,11 @@ export function createWorker(ctx: JobContext, opts: WorkerOptions) {
     async tick(): Promise<TickResult> {
       const circuitOpen = ctx.erp.breaker.remainingMs() > 0;
       const result: TickResult = { claimed: 0, done: 0, retried: 0, dead: 0, skipped: circuitOpen ? "circuit_open" : null };
-      const kinds: string[] = [...(circuitOpen ? [] : CRM_KINDS), ...(email ? EMAIL_KINDS : [])];
+      const kinds: string[] = [
+        ...(circuitOpen ? [] : CRM_KINDS),
+        ...(email ? EMAIL_KINDS : []),
+        ...(payout ? PAYOUT_KINDS : []),
+      ];
       if (kinds.length === 0) return result;
       const { rows } = await ctx.pool.query<ClaimedJob>("select * from public.outbox_claim($1, $2, $3::text[])", [
         opts.batch,
@@ -142,6 +166,13 @@ export function createWorker(ctx: JobContext, opts: WorkerOptions) {
 
     reconcile(): Promise<ReconcileResult> {
       return reconcileConvertedOpportunities(ctx);
+    },
+
+    /** Queues a status query for every sent attempt not checked for `minAgeSec`. */
+    async pollPayouts(minAgeSec: number): Promise<number> {
+      if (!payout) return 0;
+      const { rows } = await ctx.pool.query<{ n: number }>("select public.payout_enqueue_checks($1) as n", [minAgeSec]);
+      return rows[0]?.n ?? 0;
     },
   };
 }

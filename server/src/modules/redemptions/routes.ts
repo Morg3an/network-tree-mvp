@@ -72,6 +72,31 @@ export const adminRedemptionRowSchema = redemptionRowSchema.extend({
     .nullable(),
   /** false when the member changed the destination after requesting (approval refused). */
   destination_current: z.boolean().nullable(),
+  /** The newest IntaSend payout attempt (stage 2), or null. */
+  latest_attempt: z
+    .looseObject({
+      id: z.guid(),
+      attempt_no: z.number().int(),
+      status: z.enum(["queued", "sending", "sent", "succeeded", "failed", "unknown"]),
+      channel: z.enum(["MPESA-B2C", "PESALINK"]),
+      bank_code: z.string().nullable(),
+      amount: numeric,
+      currency: z.string(),
+      name_check: z.enum(["match", "mismatch", "unverified"]).nullable(),
+      provider_account_name: z.string().nullable(),
+      tracking_id: z.string().nullable(),
+      transaction_id: z.string().nullable(),
+      status_description: z.string().nullable(),
+      failure_reason: z.string().nullable(),
+      payment_reference: z.string().nullable(),
+      settled_at: ts.nullable(),
+      dispatched_by: z.guid(),
+      resolved_by: z.guid().nullable(),
+      last_checked_at: ts.nullable(),
+      created_at: ts,
+      updated_at: ts,
+    })
+    .nullable(),
 });
 
 export const adminRedemptionListSchema = z.object({
@@ -241,7 +266,23 @@ export async function redemptionsRoutes(app: FastifyInstance, { pools }: Redempt
                              'account_number', d.account_number, 'account_name', d.account_name,
                              'version', d.version, 'changed_at', d.changed_at) end,
                            'destination_current', case when r.destination_version is null then null
-                                                       else d.version is not distinct from r.destination_version end)
+                                                       else d.version is not distinct from r.destination_version end,
+                           'latest_attempt', (
+                             select jsonb_build_object(
+                                      'id', a.id, 'attempt_no', a.attempt_no, 'status', a.status,
+                                      'channel', a.channel, 'bank_code', a.bank_code, 'amount', a.amount,
+                                      'currency', a.currency, 'name_check', a.name_check,
+                                      'provider_account_name', a.provider_account_name,
+                                      'tracking_id', a.tracking_id, 'transaction_id', a.transaction_id,
+                                      'status_description', a.status_description,
+                                      'failure_reason', a.failure_reason, 'payment_reference', a.payment_reference,
+                                      'settled_at', a.settled_at, 'dispatched_by', a.dispatched_by,
+                                      'resolved_by', a.resolved_by, 'last_checked_at', a.last_checked_at,
+                                      'created_at', a.created_at, 'updated_at', a.updated_at)
+                               from public.payout_attempt a
+                              where a.request_id = r.id
+                              order by a.attempt_no desc
+                              limit 1))
                          order by r.created_at desc, r.id)
                   from (select * from visible
                          order by created_at desc, id
