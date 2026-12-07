@@ -239,3 +239,72 @@ export function payoutDestinationChangedEmail(input: {
   ].join("\n");
   return { subject, html, text };
 }
+
+/**
+ * Group event notices (published / reminder / cancelled). Never carries the
+ * meeting link: members open the event page, which shows it only to those
+ * who answered going or maybe.
+ */
+export function groupEventEmail(input: {
+  kind: "published" | "reminder" | "cancelled";
+  name: string;
+  groupName: string;
+  title: string;
+  startsAt: Date;
+  endsAt: Date;
+  locationKind: "in_person" | "online";
+  location: string | null;
+  cancelReason: string | null;
+  appUrl: string;
+}): { subject: string; html: string; text: string } {
+  const fmt = (d: Date) =>
+    new Intl.DateTimeFormat("en-KE", { timeZone: "Africa/Nairobi", dateStyle: "medium", timeStyle: "short" }).format(d) +
+    " EAT";
+  const subject =
+    input.kind === "published"
+      ? `New event in ${input.groupName}: ${input.title}`
+      : input.kind === "reminder"
+        ? `Reminder: ${input.title} starts ${fmt(input.startsAt)}`
+        : `Cancelled: ${input.title}`;
+  const where =
+    input.locationKind === "online"
+      ? "Online (the meeting link is on the event page once you answer going or maybe)"
+      : (input.location ?? "See the event page");
+  const lines = [
+    `When: ${fmt(input.startsAt)} to ${fmt(input.endsAt)}`,
+    `Where: ${where}`,
+    ...(input.kind === "cancelled" && input.cancelReason ? [`Reason: ${input.cancelReason}`] : []),
+  ];
+  const intro =
+    input.kind === "published"
+      ? `${input.groupName} has a new event: ${input.title}.`
+      : input.kind === "reminder"
+        ? `${input.title} (${input.groupName}) starts within a day.`
+        : `${input.title} (${input.groupName}) has been cancelled.`;
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#f6f7f9;font-family:Arial,Helvetica,sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f7f9;padding:24px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;padding:32px;border:1px solid #e5e7eb;">
+            <tr>
+              <td>
+                <h1 style="margin:0 0 12px;font-size:20px;color:#111827;">${escapeHtml(subject)}</h1>
+                <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">Hello ${escapeHtml(input.name)},</p>
+                <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">${escapeHtml(intro)}</p>
+                ${lines
+                  .map((l) => `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#374151;">${escapeHtml(l)}</p>`)
+                  .join("\n                ")}
+                <p style="margin:16px 0 0;font-size:12px;line-height:1.6;color:#6b7280;word-break:break-all;">${escapeHtml(input.appUrl)}</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+  const text = [subject, "", `Hello ${input.name},`, "", intro, ...lines, "", input.appUrl].join("\n");
+  return { subject, html, text };
+}

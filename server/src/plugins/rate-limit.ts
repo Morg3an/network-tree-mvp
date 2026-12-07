@@ -7,7 +7,15 @@ import { HttpError } from "./errors.js";
  * verified auth id use the identity, not the token string, so refreshing a
  * token does not reset a bucket.
  */
-export type BucketName = "ip" | "user" | "invitations" | "opportunity" | "redemption" | "public" | "webhook";
+export type BucketName =
+  | "ip"
+  | "user"
+  | "invitations"
+  | "opportunity"
+  | "redemption"
+  | "public"
+  | "webhook"
+  | "group_post";
 
 interface Window {
   limit: number;
@@ -39,6 +47,8 @@ export const BUCKETS: Readonly<Record<BucketName, Bucket>> = {
   public: { key: "ip", windows: [{ limit: 20, windowSec: 60 }], failClosed: true },
   /** ERPNext inbound, applied before signature verification. */
   webhook: { key: "ip", windows: [{ limit: 120, windowSec: 60 }], failClosed: false },
+  /** Group chat posts, edits and reports (a spam cost guard, not a security boundary). */
+  group_post: { key: "principal", windows: [{ limit: 20, windowSec: 60 }], failClosed: false },
 };
 
 export interface Decision {

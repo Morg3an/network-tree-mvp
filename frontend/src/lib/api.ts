@@ -53,7 +53,7 @@ export class ApiClientError extends Error {
 }
 
 export interface GatewayRequestOptions {
-  method?: "GET" | "POST" | "PUT";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   /**
    * `required` (default): the caller must be signed in.

@@ -340,8 +340,11 @@ export function AdminPayoutControls({
           Payout controls
         </CardTitle>
         <CardDescription>
-          The pause switch stops every new request, approval and payment at
-          once. Limits are whole amounts in the payout currency.
+          Safety limits on cash payouts of reward points. The pause switch stops
+          every new request, approval and payment at once; rejecting a request
+          still works while paused. Limits are whole amounts in the payout
+          currency and apply when a request is made and again when it is
+          approved.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -460,24 +463,28 @@ function AdminPayoutControlsForm({
         <NumberField
           id="pc-per-payout"
           label="Largest single payout"
+          hint="The most one request may pay out (gross, before tax). A larger request is refused when the member submits it."
           value={perPayout}
           onChange={setPerPayout}
         />
         <NumberField
           id="pc-per-member"
           label="Per member per day"
+          hint="The most one member may request in one East Africa day (midnight to midnight, Nairobi time). Rejected requests do not count."
           value={perMember}
           onChange={setPerMember}
         />
         <NumberField
           id="pc-global"
           label="All members per day"
+          hint="The most admins may approve across all members in one East Africa day. Once reached, further approvals wait until the next day."
           value={global}
           onChange={setGlobal}
         />
         <NumberField
           id="pc-freeze"
           label="Wait after a destination change (hours, 24 to 168)"
+          hint="After a member saves or changes their M-Pesa number or bank account, no payout goes there for this many hours, and the member is e-mailed. It protects against account takeover. An admin verifying the member's details after the change ends the wait early."
           value={freeze}
           onChange={setFreeze}
         />
@@ -507,12 +514,14 @@ function AdminPayoutControlsForm({
           <NumberField
             id="pt-rate"
             label="Rate (%), 0 to 30"
+            hint="The share of each payout withheld as tax. The member receives the payout minus this amount; every paid payout keeps a tax record for 7 years."
             value={ratePct}
             onChange={setRatePct}
           />
           <NumberField
             id="pt-threshold"
             label="Withhold above (whole amount)"
+            hint="Payouts at or below this amount have no tax withheld. 0 means tax applies to every payout once the rate is above 0."
             value={threshold}
             onChange={setThreshold}
           />
@@ -540,11 +549,13 @@ function AdminPayoutControlsForm({
 function NumberField({
   id,
   label,
+  hint,
   value,
   onChange,
 }: {
   id: string;
   label: string;
+  hint?: string;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -559,7 +570,13 @@ function NumberField({
         className="h-8"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        {...(hint ? { "aria-describedby": `${id}-hint` } : {})}
       />
+      {hint && (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

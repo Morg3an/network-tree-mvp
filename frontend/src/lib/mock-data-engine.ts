@@ -683,18 +683,120 @@ export interface MockGroup {
   admin_only: boolean;
   min_standing_score: number | null;
   created_at: string;
+  archived_at: string | null;
+  join_policy: "open" | "request" | "invite";
+  capacity: number | null;
+  visibility: "listed" | "unlisted";
+  posting_policy: "members" | "leads";
+  conduct_text: string | null;
+  conduct_version: number;
 }
 
 export interface MockGroupMembership {
   id: string;
   group_id: string;
   member_id: string;
-  status: "pending" | "active" | "rejected";
+  status: "pending" | "invited" | "active" | "rejected" | "left" | "removed";
   created_at: string;
   decided_at: string | null;
   decided_by: string | null;
   decided_reason: string | null;
+  role: "member" | "lead";
+  conduct_version_accepted: number | null;
+  invited_by: string | null;
 }
+
+/** create_group / update_group input (20261204000000). */
+export interface GroupRulesInput {
+  name: string;
+  description?: string | null;
+  admin_only?: boolean;
+  min_standing_score?: number | null;
+  join_policy: "open" | "request" | "invite";
+  capacity?: number | null;
+  visibility: "listed" | "unlisted";
+  posting_policy: "members" | "leads";
+  conduct_text?: string | null;
+}
+
+/** public.group_event (20261205000000), minus reminder bookkeeping. */
+export interface MockGroupEvent {
+  id: string;
+  group_id: string;
+  title: string;
+  description: string | null;
+  starts_at: string;
+  ends_at: string;
+  location_kind: "in_person" | "online";
+  location: string | null;
+  meeting_url: string | null;
+  capacity: number | null;
+  status: "draft" | "published" | "cancelled";
+  cancel_reason: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  published_at: string | null;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface GroupEventInput {
+  title: string;
+  description: string | null;
+  starts_at: string;
+  ends_at: string;
+  location_kind: "in_person" | "online";
+  location: string | null;
+  meeting_url: string | null;
+  capacity: number | null;
+}
+
+export interface MockGroupEventRsvp {
+  event_id: string;
+  member_id: string;
+  status: "going" | "waitlisted" | "maybe" | "declined";
+  responded_at: string;
+  attended: boolean | null;
+  attendance_marked_by: string | null;
+  attendance_marked_at: string | null;
+}
+
+/** public.group_message (20261206000000). */
+export interface MockGroupMessage {
+  id: string;
+  group_id: string;
+  author_id: string;
+  body: string | null;
+  created_at: string;
+  edited_at: string | null;
+  deleted_at: string | null;
+  hidden_at: string | null;
+  hidden_by: string | null;
+  hidden_reason: string | null;
+  pinned_at: string | null;
+  pinned_by: string | null;
+}
+
+export interface MockGroupMessageReport {
+  id: string;
+  message_id: string;
+  reporter_id: string;
+  reason: string;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+  resolution: "hidden" | "dismissed" | null;
+}
+
+const GROUP_RULE_DEFAULTS = {
+  join_policy: "request",
+  capacity: null,
+  visibility: "listed",
+  posting_policy: "members",
+  conduct_text: null,
+  conduct_version: 0,
+} as const;
 
 export const SEED_GROUPS: MockGroup[] = [
   {
@@ -705,6 +807,8 @@ export const SEED_GROUPS: MockGroup[] = [
     admin_only: false,
     min_standing_score: null,
     created_at: "2026-10-24T09:00:00.000Z",
+    archived_at: null,
+    ...GROUP_RULE_DEFAULTS,
   },
   {
     id: "c2222222-2222-4222-c222-222222222222",
@@ -713,6 +817,8 @@ export const SEED_GROUPS: MockGroup[] = [
     admin_only: false,
     min_standing_score: 0,
     created_at: "2026-10-24T09:00:00.000Z",
+    archived_at: null,
+    ...GROUP_RULE_DEFAULTS,
   },
 ];
 
@@ -754,8 +860,12 @@ class MockDataStore {
   payoutTaxRecords: MockPayoutTaxRecord[] = [];
   payoutAttempts: MockPayoutAttempt[] = [];
   invitations: MockInvitation[] = [];
-  groups: MockGroup[] = [...SEED_GROUPS];
+  groups: MockGroup[] = SEED_GROUPS.map((g) => ({ ...g }));
   groupMemberships: MockGroupMembership[] = [];
+  groupEvents: MockGroupEvent[] = [];
+  groupEventRsvps: MockGroupEventRsvp[] = [];
+  groupMessages: MockGroupMessage[] = [];
+  groupMessageReports: MockGroupMessageReport[] = [];
   opportunities: MockOpportunity[] = [...SEED_OPPORTUNITIES];
   /** Lifecycle status overrides (seed objects stay untouched). */
   memberStatuses = new Map<string, MemberStatus>();
@@ -851,8 +961,12 @@ class MockDataStore {
     this.payoutTaxRecords = [];
     this.payoutAttempts = [];
     this.invitations = [];
-    this.groups = [...SEED_GROUPS];
+    this.groups = SEED_GROUPS.map((g) => ({ ...g }));
     this.groupMemberships = [];
+    this.groupEvents = [];
+    this.groupEventRsvps = [];
+    this.groupMessages = [];
+    this.groupMessageReports = [];
     this.opportunities = [...SEED_OPPORTUNITIES];
     this.skillVouches = [];
     this.memberStatuses = new Map();
@@ -2415,22 +2529,260 @@ class MockDataStore {
     };
   }
 
-  // RPC: request_to_join_group (Phase 1b). Mirrors the live RPC's
-  // eligibility checks: active status, net-positive standing, non-admin
-  // group, and the per-group standing bar.
-  requestToJoinGroup(groupId: string, callerAuthId?: string) {
+  // ---------------------------------------------------------------------------
+  // GROUPS (20261203000000, 20261204000000, 20261205000000, 20261206000000).
+  // Mirrors the live RPCs and their end-user messages; the SQL is the
+  // authority. Nothing here touches reward points.
+  // ---------------------------------------------------------------------------
+  private groupCaller(callerAuthId?: string): MockUser | undefined {
     const authId = callerAuthId ?? this.currentUser?.id;
-    const caller = this.users.find((u) => u.id === authId);
-    if (!caller) throw new Error("Authentication required");
+    return this.users.find((u) => u.id === authId);
+  }
 
+  /** active_caller_member_id(): the caller's member id when active, else null. */
+  private activeGroupCaller(callerAuthId?: string): string | null {
+    const caller = this.groupCaller(callerAuthId);
+    return caller && this.memberStatus(caller.member_id) === "active"
+      ? caller.member_id
+      : null;
+  }
+
+  private groupMembershipOf(groupId: string, memberId: string | null) {
+    if (!memberId) return undefined;
+    return this.groupMemberships.find(
+      (m) => m.group_id === groupId && m.member_id === memberId,
+    );
+  }
+
+  private groupIsLead(groupId: string, memberId: string | null): boolean {
+    const m = this.groupMembershipOf(groupId, memberId);
+    return (
+      !!m &&
+      m.status === "active" &&
+      m.role === "lead" &&
+      this.memberStatus(m.member_id) === "active"
+    );
+  }
+
+  private groupActiveCount(groupId: string): number {
+    return this.groupMemberships.filter(
+      (m) => m.group_id === groupId && m.status === "active",
+    ).length;
+  }
+
+  private groupIsFull(group: MockGroup): boolean {
+    return (
+      group.capacity != null &&
+      this.groupActiveCount(group.id) >= group.capacity
+    );
+  }
+
+  private setMembershipStatus(
+    m: MockGroupMembership,
+    status: MockGroupMembership["status"],
+  ) {
+    m.status = status;
+    if (status !== "active") m.role = "member";
+  }
+
+  /** group_require_manager(): admins and the group's leads. */
+  private requireGroupManager(groupId: string, callerAuthId?: string): string {
+    const caller = this.activeGroupCaller(callerAuthId);
+    const authId = callerAuthId ?? this.currentUser?.id;
+    if (
+      !caller ||
+      !(this.isAdmin(authId) || this.groupIsLead(groupId, caller))
+    ) {
+      throw new Error("Only this group's leads and administrators can do that");
+    }
+    return caller;
+  }
+
+  private memberName(memberId: string): string | null {
+    return this.users.find((u) => u.member_id === memberId)?.full_name ?? null;
+  }
+
+  // group_input_error (20261204000000)
+  private groupInputError(input: GroupRulesInput): string | null {
+    const n = (input.name ?? "").trim();
+    if (n.length < 2 || n.length > 100) {
+      return "A group name must be 2 to 100 characters.";
+    }
+    if (input.description != null && input.description.trim().length > 500) {
+      return "A group description must be at most 500 characters.";
+    }
+    const ms = input.min_standing_score;
+    if (ms != null && (ms < 0 || ms > 1e12)) {
+      return "The minimum standing must be empty or a number from 0 upwards.";
+    }
+    if (!["open", "request", "invite"].includes(input.join_policy)) {
+      return "Choose how members join: open, by request or by invitation.";
+    }
+    const cap = input.capacity;
+    if (cap != null && (!Number.isInteger(cap) || cap < 1 || cap > 10000)) {
+      return "The capacity must be empty or a whole number from 1 to 10000.";
+    }
+    if (!["listed", "unlisted"].includes(input.visibility)) {
+      return "Choose whether the group is listed or unlisted.";
+    }
+    if (!["members", "leads"].includes(input.posting_policy)) {
+      return "Choose who may post: all members or leads only.";
+    }
+    if (input.conduct_text != null && input.conduct_text.trim().length > 4000) {
+      return "The code of conduct must be at most 4000 characters.";
+    }
+    return null;
+  }
+
+  private requireGroupAdmin(callerAuthId?: string) {
+    const authId = callerAuthId ?? this.currentUser?.id;
+    if (!this.isAdmin(authId)) {
+      throw new Error("Not authorized: only administrators can manage groups");
+    }
+  }
+
+  private writeGroupName(
+    group: MockGroup,
+    excludeId: string | null,
+    name: string,
+  ) {
+    const clean = name.trim().replace(/\s+/g, " ");
+    if (this.groups.some((g) => g.id !== excludeId && g.name === clean)) {
+      throw new Error(
+        'duplicate key value violates unique constraint "group_name_unique"',
+      );
+    }
+    group.name = clean;
+  }
+
+  // RPC: create_group (admin)
+  createGroup(input: GroupRulesInput, callerAuthId?: string) {
+    this.requireGroupAdmin(callerAuthId);
+    const conduct = input.conduct_text?.trim() || null;
+    const error = this.groupInputError({ ...input, conduct_text: conduct });
+    if (error) throw new Error(error);
+    const group: MockGroup = {
+      id: safeUuid(),
+      name: "",
+      description: input.description?.trim() || null,
+      admin_only: input.admin_only ?? false,
+      min_standing_score:
+        input.min_standing_score == null
+          ? null
+          : Math.round(input.min_standing_score * 10000) / 10000,
+      created_at: new Date().toISOString(),
+      archived_at: null,
+      join_policy: input.join_policy,
+      capacity: input.capacity ?? null,
+      visibility: input.visibility,
+      posting_policy: input.posting_policy,
+      conduct_text: conduct,
+      conduct_version: conduct ? 1 : 0,
+    };
+    this.writeGroupName(group, null, input.name);
+    this.groups.push(group);
+    this.notify();
+    return { success: true as const, group_id: group.id };
+  }
+
+  // RPC: update_group (admin, whole value)
+  updateGroup(
+    groupId: string,
+    input: GroupRulesInput & { archived: boolean },
+    callerAuthId?: string,
+  ) {
+    this.requireGroupAdmin(callerAuthId);
+    const conduct = input.conduct_text?.trim() || null;
+    const error = this.groupInputError({ ...input, conduct_text: conduct });
+    if (error) throw new Error(error);
+    if (
+      typeof input.admin_only !== "boolean" ||
+      typeof input.archived !== "boolean"
+    ) {
+      throw new Error("admin_only and archived must be true or false");
+    }
     const group = this.groups.find((g) => g.id === groupId);
     if (!group) throw new Error("Group not found");
-    if (group.admin_only) {
-      throw new Error("This group is restricted to administrators");
+    this.writeGroupName(group, group.id, input.name);
+    if (conduct !== group.conduct_text) group.conduct_version += 1;
+    group.description = input.description?.trim() || null;
+    group.admin_only = input.admin_only;
+    group.min_standing_score =
+      input.min_standing_score == null
+        ? null
+        : Math.round(input.min_standing_score * 10000) / 10000;
+    group.archived_at = input.archived
+      ? (group.archived_at ?? new Date().toISOString())
+      : null;
+    group.join_policy = input.join_policy;
+    group.capacity = input.capacity ?? null;
+    group.visibility = input.visibility;
+    group.posting_policy = input.posting_policy;
+    group.conduct_text = conduct;
+    this.notify();
+    return {
+      success: true as const,
+      group_id: group.id,
+      archived: input.archived,
+      conduct_version: group.conduct_version,
+    };
+  }
+
+  // RPC: request_to_join_group (20261204000000): open / request / invite
+  // policies, capacity, the code of conduct, invitations accepted here.
+  requestToJoinGroup(
+    groupId: string,
+    conductVersion?: number | null,
+    callerAuthId?: string,
+  ) {
+    const caller = this.groupCaller(callerAuthId);
+    if (!caller) throw new Error("Authentication required");
+    if (this.memberStatus(caller.member_id) !== "active") {
+      throw new Error(
+        "Group access is disabled for members not in active standing",
+      );
     }
     const standing = this.calculateMemberStanding(caller.member_id);
-    if (caller.role !== "admin" && standing < 0) {
+    if (standing < 0) {
       throw new Error("Group access requires net-positive standing");
+    }
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    const existing = this.groupMembershipOf(groupId, caller.member_id);
+
+    let accepted: number | null = null;
+    if (group.conduct_text != null) {
+      if (conductVersion !== group.conduct_version) {
+        throw new Error(
+          "Please read and accept this group's current code of conduct.",
+        );
+      }
+      accepted = group.conduct_version;
+    }
+
+    if (
+      existing &&
+      (existing.status === "active" || existing.status === "pending")
+    ) {
+      if (accepted != null) {
+        existing.conduct_version_accepted = accepted;
+        this.notify();
+      }
+      return {
+        success: true as const,
+        status: existing.status,
+        ...(existing.status === "active"
+          ? { already_member: true }
+          : { already_requested: true }),
+        ...(accepted != null ? { conduct_version_accepted: accepted } : {}),
+      };
+    }
+
+    if (group.archived_at) {
+      throw new Error("This group is archived and takes no new members.");
+    }
+    if (group.admin_only && !this.isAdmin(caller.id)) {
+      throw new Error("This group is restricted to administrators");
     }
     if (
       group.min_standing_score != null &&
@@ -2441,71 +2793,1084 @@ class MockDataStore {
       );
     }
 
-    const existing = this.groupMemberships.find(
-      (m) => m.group_id === groupId && m.member_id === caller.member_id,
-    );
-    if (existing) {
-      if (existing.status === "active") {
-        return {
-          success: true as const,
-          status: "active" as const,
-          already_member: true,
-        };
+    const now = new Date().toISOString();
+    if (existing?.status === "invited") {
+      if (this.groupIsFull(group)) {
+        throw new Error(
+          "This group is full. Ask a lead to raise its capacity, or try again later.",
+        );
       }
-      existing.status = "pending";
-      existing.decided_at = null;
-      existing.decided_by = null;
-      existing.decided_reason = null;
+      this.setMembershipStatus(existing, "active");
+      existing.decided_at = now;
+      existing.conduct_version_accepted = accepted;
       this.notify();
       return {
         success: true as const,
-        status: "pending" as const,
-        reopened: true,
+        status: "active" as const,
+        accepted_invitation: true,
       };
     }
+    if (group.join_policy === "invite") {
+      throw new Error(
+        "This group is invite-only. A group lead or an administrator can invite you.",
+      );
+    }
+    const status: "active" | "pending" =
+      group.join_policy === "open" &&
+      existing?.status !== "removed" &&
+      !this.groupIsFull(group)
+        ? "active"
+        : "pending";
 
+    if (existing) {
+      this.setMembershipStatus(existing, status);
+      existing.created_at = now;
+      existing.decided_at = status === "active" ? now : null;
+      existing.decided_by = null;
+      existing.decided_reason = null;
+      existing.invited_by = null;
+      existing.conduct_version_accepted = accepted;
+      this.notify();
+      return { success: true as const, status, reopened: true };
+    }
     this.groupMemberships.push({
       id: safeUuid(),
       group_id: groupId,
       member_id: caller.member_id,
-      status: "pending",
-      created_at: new Date().toISOString(),
-      decided_at: null,
+      status,
+      created_at: now,
+      decided_at: status === "active" ? now : null,
       decided_by: null,
       decided_reason: null,
+      role: "member",
+      conduct_version_accepted: accepted,
+      invited_by: null,
     });
     this.notify();
-    return { success: true as const, status: "pending" as const };
+    return { success: true as const, status };
   }
 
-  // RPC: decide_group_membership (admin-only)
+  // RPC: decide_group_membership: admins decide everything; a lead of the
+  // group approves and rejects. Nobody decides their own membership.
   decideGroupMembership(
     membershipId: string,
-    action: "approve" | "reject",
+    action: "approve" | "reject" | "remove",
     reason?: string | null,
     callerAuthId?: string,
   ) {
-    const authId = callerAuthId ?? this.currentUser?.id;
-    const caller = this.users.find((u) => u.id === authId);
-    if (!caller || caller.role !== "admin") {
-      throw new Error("Only administrators can manage group memberships");
+    const caller = this.activeGroupCaller(callerAuthId);
+    const admin = this.isAdmin(callerAuthId ?? this.currentUser?.id);
+    if (!caller) throw new Error("Not authorized to manage group memberships");
+    if (!["approve", "reject", "remove"].includes(action)) {
+      throw new Error("Action must be approve, reject or remove");
+    }
+    const clean = reason?.trim() || null;
+    if (clean != null && clean.length > 1000) {
+      throw new Error("The reason must be at most 1000 characters.");
     }
     const membership = this.groupMemberships.find((m) => m.id === membershipId);
     if (!membership) throw new Error("Group membership not found");
-    if (membership.status === "active") {
-      throw new Error("Membership already approved");
+    if (
+      !admin &&
+      (action === "remove" || !this.groupIsLead(membership.group_id, caller))
+    ) {
+      throw new Error("Not authorized to manage this group's memberships");
     }
-
-    membership.status = action === "approve" ? "active" : "rejected";
+    if (membership.member_id === caller) {
+      throw new Error("Someone else must decide your own group membership");
+    }
+    const group = this.groups.find((g) => g.id === membership.group_id)!;
+    if (action === "remove") {
+      if (membership.status !== "active") {
+        throw new Error(
+          `Only an active member can be removed (current status: ${membership.status})`,
+        );
+      }
+    } else {
+      if (membership.status !== "pending") {
+        throw new Error(
+          `This request has already been decided (current status: ${membership.status})`,
+        );
+      }
+      if (action === "approve" && group.archived_at) {
+        throw new Error("This group is archived and takes no new members.");
+      }
+      if (action === "approve" && this.groupIsFull(group)) {
+        throw new Error(
+          "This group is full. Raise its capacity or wait for a place to free up.",
+        );
+      }
+    }
+    this.setMembershipStatus(
+      membership,
+      action === "approve"
+        ? "active"
+        : action === "reject"
+          ? "rejected"
+          : "removed",
+    );
     membership.decided_at = new Date().toISOString();
-    membership.decided_by = caller.member_id;
-    membership.decided_reason = reason ?? null;
+    membership.decided_by = caller;
+    membership.decided_reason = clean;
     this.notify();
-
     return {
       success: true as const,
       membership_id: membership.id,
-      status: membership.status,
+      status: membership.status as "active" | "rejected" | "removed",
+    };
+  }
+
+  // RPC: invite_to_group (admins and the group's leads), by e-mail.
+  inviteToGroup(groupId: string, email: string, callerAuthId?: string) {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    const caller = this.activeGroupCaller(callerAuthId);
+    const admin = this.isAdmin(callerAuthId ?? this.currentUser?.id);
+    if (!caller || !(admin || this.groupIsLead(groupId, caller))) {
+      throw new Error(
+        "Only this group's leads and administrators can invite members",
+      );
+    }
+    if (group.archived_at) {
+      throw new Error("This group is archived and takes no new members.");
+    }
+    const clean = (email ?? "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean) || clean.length > 254) {
+      throw new Error("Enter a valid e-mail address.");
+    }
+    const targets = this.users.filter(
+      (u) =>
+        u.email.toLowerCase() === clean &&
+        this.memberStatus(u.member_id) === "active",
+    );
+    if (targets.length !== 1) {
+      throw new Error("No active member uses that e-mail address.");
+    }
+    const target = targets[0]!.member_id;
+    if (target === caller) throw new Error("You cannot invite yourself.");
+    const existing = this.groupMembershipOf(groupId, target);
+    if (existing?.status === "active") {
+      return {
+        success: true as const,
+        membership_id: existing.id,
+        status: "active" as const,
+        already_member: true,
+      };
+    }
+    if (existing?.status === "invited") {
+      return {
+        success: true as const,
+        membership_id: existing.id,
+        status: "invited" as const,
+        already_invited: true,
+      };
+    }
+    if (existing?.status === "pending") {
+      throw new Error(
+        "This member has already asked to join. Approve the request instead.",
+      );
+    }
+    if (existing?.status === "removed" && !admin) {
+      throw new Error(
+        "Only an administrator can invite back a member who was removed.",
+      );
+    }
+    const now = new Date().toISOString();
+    if (existing) {
+      this.setMembershipStatus(existing, "invited");
+      existing.created_at = now;
+      existing.invited_by = caller;
+      existing.decided_at = null;
+      existing.decided_by = caller;
+      existing.decided_reason = null;
+      existing.conduct_version_accepted = null;
+      this.notify();
+      return {
+        success: true as const,
+        membership_id: existing.id,
+        status: "invited" as const,
+      };
+    }
+    const row: MockGroupMembership = {
+      id: safeUuid(),
+      group_id: groupId,
+      member_id: target,
+      status: "invited",
+      created_at: now,
+      decided_at: null,
+      decided_by: caller,
+      decided_reason: null,
+      role: "member",
+      conduct_version_accepted: null,
+      invited_by: caller,
+    };
+    this.groupMemberships.push(row);
+    this.notify();
+    return {
+      success: true as const,
+      membership_id: row.id,
+      status: "invited" as const,
+    };
+  }
+
+  // RPC: set_group_lead (admin, never the own membership).
+  setGroupLead(membershipId: string, lead: boolean, callerAuthId?: string) {
+    if (!this.isAdmin(callerAuthId ?? this.currentUser?.id)) {
+      throw new Error(
+        "Not authorized: only administrators can appoint group leads",
+      );
+    }
+    const caller = this.activeGroupCaller(callerAuthId);
+    const m = this.groupMemberships.find((x) => x.id === membershipId);
+    if (!m) throw new Error("Group membership not found");
+    if (m.member_id === caller) {
+      throw new Error("Another administrator must change your own group role");
+    }
+    if (m.status !== "active") {
+      throw new Error(
+        `Only an active member can be a lead (current status: ${m.status})`,
+      );
+    }
+    const role = lead ? "lead" : "member";
+    const unchanged = m.role === role;
+    m.role = role;
+    this.notify();
+    return { success: true as const, membership_id: m.id, role, unchanged };
+  }
+
+  // RPC: leave_group: withdraw a request, decline an invitation or leave.
+  leaveGroup(groupId: string, callerAuthId?: string) {
+    const caller = this.groupCaller(callerAuthId);
+    if (!caller) throw new Error("No member record found for this user");
+    const m = this.groupMembershipOf(groupId, caller.member_id);
+    if (!m || !["pending", "invited", "active"].includes(m.status)) {
+      throw new Error("You have no open request or membership in this group");
+    }
+    const previous = m.status as "pending" | "invited" | "active";
+    this.setMembershipStatus(m, "left");
+    m.decided_at = new Date().toISOString();
+    m.decided_by = caller.member_id;
+    m.decided_reason = null;
+    this.notify();
+    return {
+      success: true as const,
+      group_id: groupId,
+      status: "left" as const,
+      previous_status: previous,
+    };
+  }
+
+  // RPC: get_group_roster (20261204000000)
+  getGroupRoster(groupId: string, callerAuthId?: string) {
+    if (!this.groups.some((g) => g.id === groupId)) {
+      throw new Error("Group not found");
+    }
+    const admin = this.isAdmin(callerAuthId ?? this.currentUser?.id);
+    const caller = this.activeGroupCaller(callerAuthId);
+    const rows = this.groupMemberships.filter((m) => m.group_id === groupId);
+    if (
+      !admin &&
+      !rows.some((m) => m.status === "active" && m.member_id === caller)
+    ) {
+      throw new Error("Only members of this group can see who is in it");
+    }
+    const isLead = this.groupIsLead(groupId, caller);
+    const manage = admin || isLead;
+    const members = rows
+      .filter(
+        (m) =>
+          m.status === "active" && this.memberStatus(m.member_id) === "active",
+      )
+      .map((m) => ({
+        member_id: m.member_id,
+        full_name: this.memberName(m.member_id),
+        joined_at: m.decided_at ?? m.created_at,
+        role: m.role,
+        is_self: m.member_id === caller,
+        ...(manage ? { membership_id: m.id } : {}),
+      }))
+      .sort((a, b) =>
+        a.role !== b.role
+          ? a.role === "lead"
+            ? -1
+            : 1
+          : a.joined_at === b.joined_at
+            ? a.member_id.localeCompare(b.member_id)
+            : a.joined_at.localeCompare(b.joined_at),
+      );
+    const byCreated = (a: MockGroupMembership, b: MockGroupMembership) =>
+      a.created_at.localeCompare(b.created_at);
+    return {
+      group_id: groupId,
+      is_lead: isLead,
+      can_manage: manage,
+      members,
+      pending: manage
+        ? rows
+            .filter((m) => m.status === "pending")
+            .sort(byCreated)
+            .map((m) => ({
+              membership_id: m.id,
+              member_id: m.member_id,
+              full_name: this.memberName(m.member_id),
+              requested_at: m.created_at,
+              is_self: m.member_id === caller,
+            }))
+        : [],
+      invited: manage
+        ? rows
+            .filter((m) => m.status === "invited")
+            .sort(byCreated)
+            .map((m) => ({
+              membership_id: m.id,
+              member_id: m.member_id,
+              full_name: this.memberName(m.member_id),
+              invited_at: m.created_at,
+            }))
+        : [],
+    };
+  }
+
+  // --- events (20261205000000) ------------------------------------------------
+  private groupEventInputError(e: GroupEventInput): string | null {
+    const title = (e.title ?? "").trim();
+    if (title.length < 3 || title.length > 140) {
+      return "An event title must be 3 to 140 characters.";
+    }
+    if (e.description != null && e.description.trim().length > 2000) {
+      return "An event description must be at most 2000 characters.";
+    }
+    const start = Date.parse(e.starts_at);
+    const end = Date.parse(e.ends_at);
+    if (Number.isNaN(start) || Number.isNaN(end)) {
+      return "An event needs a start and an end time.";
+    }
+    if (end <= start) return "An event must end after it starts.";
+    if (end > start + 14 * 86_400_000)
+      return "An event can last at most 14 days.";
+    if (e.location_kind !== "in_person" && e.location_kind !== "online") {
+      return "Choose whether the event is in person or online.";
+    }
+    const location = e.location?.trim() || null;
+    if (location != null && (location.length < 2 || location.length > 300)) {
+      return "A location must be 2 to 300 characters.";
+    }
+    if (e.location_kind === "in_person" && !location) {
+      return "An in-person event needs a location.";
+    }
+    const url = e.meeting_url?.trim() || null;
+    if (
+      url != null &&
+      (url.length > 500 || !/^https:\/\/[^\s<>"]+$/.test(url))
+    ) {
+      return "The meeting link must be an https:// address of at most 500 characters.";
+    }
+    if (e.location_kind === "online" && !url) {
+      return "An online event needs a meeting link.";
+    }
+    if (
+      e.capacity != null &&
+      (!Number.isInteger(e.capacity) || e.capacity < 1 || e.capacity > 10000)
+    ) {
+      return "The capacity must be empty or a whole number from 1 to 10000.";
+    }
+    return null;
+  }
+
+  private writeEventFields(target: MockGroupEvent, e: GroupEventInput) {
+    target.title = e.title.trim();
+    target.description = e.description?.trim() || null;
+    target.starts_at = new Date(e.starts_at).toISOString();
+    target.ends_at = new Date(e.ends_at).toISOString();
+    target.location_kind = e.location_kind;
+    target.location = e.location?.trim() || null;
+    target.meeting_url = e.meeting_url?.trim() || null;
+    target.capacity = e.capacity ?? null;
+    target.updated_at = new Date().toISOString();
+  }
+
+  private fillWaitlist(event: MockGroupEvent): number {
+    const rsvps = this.groupEventRsvps.filter((r) => r.event_id === event.id);
+    let free =
+      event.capacity == null
+        ? Number.MAX_SAFE_INTEGER
+        : event.capacity - rsvps.filter((r) => r.status === "going").length;
+    let n = 0;
+    for (const r of rsvps
+      .filter((x) => x.status === "waitlisted")
+      .sort((a, b) => a.responded_at.localeCompare(b.responded_at))) {
+      if (free <= 0) break;
+      r.status = "going";
+      free -= 1;
+      n += 1;
+    }
+    return n;
+  }
+
+  createGroupEvent(
+    groupId: string,
+    input: GroupEventInput,
+    callerAuthId?: string,
+  ) {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    const caller = this.requireGroupManager(groupId, callerAuthId);
+    if (group.archived_at) throw new Error("This group is archived.");
+    const error = this.groupEventInputError(input);
+    if (error) throw new Error(error);
+    if (Date.parse(input.starts_at) <= Date.now()) {
+      throw new Error("An event must start in the future.");
+    }
+    const now = new Date().toISOString();
+    const event: MockGroupEvent = {
+      id: safeUuid(),
+      group_id: groupId,
+      title: "",
+      description: null,
+      starts_at: now,
+      ends_at: now,
+      location_kind: "in_person",
+      location: null,
+      meeting_url: null,
+      capacity: null,
+      status: "draft",
+      cancel_reason: null,
+      created_by: caller,
+      created_at: now,
+      updated_at: now,
+      published_at: null,
+      cancelled_at: null,
+      cancelled_by: null,
+    };
+    this.writeEventFields(event, input);
+    this.groupEvents.push(event);
+    this.notify();
+    return {
+      success: true as const,
+      event_id: event.id,
+      status: "draft" as const,
+    };
+  }
+
+  private findGroupEvent(eventId: string): MockGroupEvent {
+    const event = this.groupEvents.find((e) => e.id === eventId);
+    if (!event) throw new Error("Event not found");
+    return event;
+  }
+
+  updateGroupEvent(
+    eventId: string,
+    input: GroupEventInput,
+    callerAuthId?: string,
+  ) {
+    const event = this.findGroupEvent(eventId);
+    this.requireGroupManager(event.group_id, callerAuthId);
+    if (event.status === "cancelled") {
+      throw new Error("A cancelled event cannot be changed.");
+    }
+    if (Date.parse(event.starts_at) <= Date.now()) {
+      throw new Error("An event that has started cannot be changed.");
+    }
+    const error = this.groupEventInputError(input);
+    if (error) throw new Error(error);
+    if (Date.parse(input.starts_at) <= Date.now()) {
+      throw new Error("An event must start in the future.");
+    }
+    this.writeEventFields(event, input);
+    const promoted =
+      event.status === "published" ? this.fillWaitlist(event) : 0;
+    this.notify();
+    return {
+      success: true as const,
+      event_id: event.id,
+      status: event.status,
+      promoted_from_waitlist: promoted,
+    };
+  }
+
+  publishGroupEvent(eventId: string, callerAuthId?: string) {
+    const event = this.findGroupEvent(eventId);
+    const caller = this.requireGroupManager(event.group_id, callerAuthId);
+    if (event.status !== "draft") {
+      throw new Error(
+        `Only a draft can be published (current status: ${event.status})`,
+      );
+    }
+    if (this.groups.find((g) => g.id === event.group_id)?.archived_at) {
+      throw new Error("This group is archived.");
+    }
+    if (Date.parse(event.starts_at) <= Date.now()) {
+      throw new Error(
+        "This event's start time has passed. Change the time before publishing.",
+      );
+    }
+    event.status = "published";
+    event.published_at = new Date().toISOString();
+    // No worker in mock mode: the notice count mirrors what would be queued.
+    const notices = this.groupMemberships.filter(
+      (m) =>
+        m.group_id === event.group_id &&
+        m.status === "active" &&
+        m.member_id !== caller &&
+        this.memberStatus(m.member_id) === "active",
+    ).length;
+    this.notify();
+    return {
+      success: true as const,
+      event_id: event.id,
+      status: "published" as const,
+      notices_queued: notices,
+    };
+  }
+
+  cancelGroupEvent(eventId: string, reason: string, callerAuthId?: string) {
+    const event = this.findGroupEvent(eventId);
+    const caller = this.requireGroupManager(event.group_id, callerAuthId);
+    if (event.status === "cancelled")
+      throw new Error("This event is already cancelled.");
+    if (Date.parse(event.ends_at) <= Date.now()) {
+      throw new Error("A finished event cannot be cancelled.");
+    }
+    const clean = reason?.trim() ?? "";
+    if (clean.length < 3 || clean.length > 500) {
+      throw new Error(
+        "Give a reason of 3 to 500 characters; members will see it.",
+      );
+    }
+    const wasPublished = event.status === "published";
+    event.status = "cancelled";
+    event.cancel_reason = clean;
+    event.cancelled_by = caller;
+    event.cancelled_at = new Date().toISOString();
+    const notices = wasPublished
+      ? this.groupEventRsvps.filter(
+          (r) =>
+            r.event_id === eventId &&
+            ["going", "maybe", "waitlisted"].includes(r.status),
+        ).length
+      : 0;
+    this.notify();
+    return {
+      success: true as const,
+      event_id: eventId,
+      status: "cancelled" as const,
+      notices_queued: notices,
+    };
+  }
+
+  rsvpGroupEvent(
+    eventId: string,
+    response: "going" | "maybe" | "declined",
+    callerAuthId?: string,
+  ) {
+    if (!["going", "maybe", "declined"].includes(response)) {
+      throw new Error("Answer going, maybe or declined.");
+    }
+    const event = this.findGroupEvent(eventId);
+    const caller = this.activeGroupCaller(callerAuthId);
+    const m = this.groupMembershipOf(event.group_id, caller);
+    if (!caller || m?.status !== "active") {
+      throw new Error("Only members of this group can answer its events");
+    }
+    if (event.status !== "published")
+      throw new Error("This event is not open for answers.");
+    if (Date.parse(event.starts_at) <= Date.now())
+      throw new Error("This event has already started.");
+    const group = this.groups.find((g) => g.id === event.group_id)!;
+    if (
+      group.conduct_text != null &&
+      m.conduct_version_accepted !== group.conduct_version
+    ) {
+      throw new Error(
+        "Please accept this group's current code of conduct first.",
+      );
+    }
+    const existing = this.groupEventRsvps.find(
+      (r) => r.event_id === eventId && r.member_id === caller,
+    );
+    const previous = existing?.status ?? null;
+    let status: MockGroupEventRsvp["status"];
+    if (response === "going") {
+      if (previous === "going" || previous === "waitlisted") status = previous;
+      else if (
+        event.capacity != null &&
+        this.groupEventRsvps.filter(
+          (r) => r.event_id === eventId && r.status === "going",
+        ).length >= event.capacity
+      )
+        status = "waitlisted";
+      else status = "going";
+    } else {
+      status = response;
+    }
+    const now = new Date().toISOString();
+    if (existing) {
+      if (existing.status !== status) existing.responded_at = now;
+      existing.status = status;
+    } else {
+      this.groupEventRsvps.push({
+        event_id: eventId,
+        member_id: caller,
+        status,
+        responded_at: now,
+        attended: null,
+        attendance_marked_by: null,
+        attendance_marked_at: null,
+      });
+    }
+    if (previous === "going" && status !== "going") this.fillWaitlist(event);
+    this.notify();
+    return {
+      success: true as const,
+      event_id: eventId,
+      status,
+      previous_status: previous,
+    };
+  }
+
+  setGroupEventAttendance(
+    eventId: string,
+    memberId: string,
+    attended: boolean,
+    callerAuthId?: string,
+  ) {
+    const event = this.findGroupEvent(eventId);
+    const caller = this.requireGroupManager(event.group_id, callerAuthId);
+    if (
+      event.status !== "published" ||
+      Date.parse(event.starts_at) > Date.now()
+    ) {
+      throw new Error(
+        "Attendance can be recorded once a published event has started.",
+      );
+    }
+    const r = this.groupEventRsvps.find(
+      (x) => x.event_id === eventId && x.member_id === memberId,
+    );
+    if (!r) throw new Error("This member did not answer the event");
+    r.attended = attended;
+    r.attendance_marked_by = caller;
+    r.attendance_marked_at = new Date().toISOString();
+    this.notify();
+    return {
+      success: true as const,
+      event_id: eventId,
+      member_id: memberId,
+      attended,
+    };
+  }
+
+  getGroupEvents(groupId: string, callerAuthId?: string) {
+    if (!this.groups.some((g) => g.id === groupId))
+      throw new Error("Group not found");
+    const admin = this.isAdmin(callerAuthId ?? this.currentUser?.id);
+    const caller = this.activeGroupCaller(callerAuthId);
+    if (
+      !admin &&
+      this.groupMembershipOf(groupId, caller)?.status !== "active"
+    ) {
+      throw new Error("Only members of this group can see its events");
+    }
+    const manage = admin || this.groupIsLead(groupId, caller);
+    const events = this.groupEvents
+      .filter((e) => e.group_id === groupId && (e.status !== "draft" || manage))
+      .sort((a, b) => b.starts_at.localeCompare(a.starts_at))
+      .slice(0, 200)
+      .map((e) => {
+        const rsvps = this.groupEventRsvps.filter((r) => r.event_id === e.id);
+        const mine = rsvps.find((r) => r.member_id === caller)?.status ?? null;
+        return {
+          id: e.id,
+          group_id: e.group_id,
+          title: e.title,
+          description: e.description,
+          starts_at: e.starts_at,
+          ends_at: e.ends_at,
+          location_kind: e.location_kind,
+          location: e.location,
+          meeting_url:
+            manage || mine === "going" || mine === "maybe"
+              ? e.meeting_url
+              : null,
+          capacity: e.capacity,
+          status: e.status,
+          cancel_reason: e.cancel_reason,
+          created_at: e.created_at,
+          published_at: e.published_at,
+          created_by_name: this.memberName(e.created_by),
+          going_count: rsvps.filter((r) => r.status === "going").length,
+          maybe_count: rsvps.filter((r) => r.status === "maybe").length,
+          waitlist_count: rsvps.filter((r) => r.status === "waitlisted").length,
+          my_rsvp: mine,
+        };
+      });
+    return { group_id: groupId, can_manage: manage, events };
+  }
+
+  getGroupEventRsvps(eventId: string, callerAuthId?: string) {
+    const event = this.findGroupEvent(eventId);
+    const caller = this.activeGroupCaller(callerAuthId);
+    const manage =
+      this.isAdmin(callerAuthId ?? this.currentUser?.id) ||
+      this.groupIsLead(event.group_id, caller);
+    if (
+      !manage &&
+      (event.status === "draft" ||
+        this.groupMembershipOf(event.group_id, caller)?.status !== "active")
+    ) {
+      throw new Error("Only members of this group can see who is coming");
+    }
+    const order = { going: 0, waitlisted: 1, maybe: 2, declined: 3 } as const;
+    const rsvps = this.groupEventRsvps
+      .filter((r) => r.event_id === eventId)
+      .sort((a, b) =>
+        order[a.status] !== order[b.status]
+          ? order[a.status] - order[b.status]
+          : a.responded_at.localeCompare(b.responded_at),
+      )
+      .map((r) => ({
+        member_id: r.member_id,
+        full_name: this.memberName(r.member_id),
+        status: r.status,
+        responded_at: r.responded_at,
+        is_self: r.member_id === caller,
+        ...(manage ? { attended: r.attended } : {}),
+      }));
+    return { event_id: eventId, can_manage: manage, rsvps };
+  }
+
+  // --- chat (20261206000000) --------------------------------------------------
+  private messageJson(
+    m: MockGroupMessage,
+    caller: string | null,
+    moderator: boolean,
+  ) {
+    return {
+      id: m.id,
+      group_id: m.group_id,
+      author_id: m.author_id,
+      author_name: this.memberName(m.author_id),
+      is_own: m.author_id === caller,
+      body: m.hidden_at == null || moderator ? m.body : null,
+      created_at: m.created_at,
+      edited_at: m.edited_at,
+      deleted: m.deleted_at != null,
+      hidden: m.hidden_at != null,
+      hidden_reason:
+        moderator || m.author_id === caller ? m.hidden_reason : null,
+      pinned: m.pinned_at != null,
+      ...(moderator
+        ? {
+            open_reports: this.groupMessageReports.filter(
+              (r) => r.message_id === m.id && r.resolved_at == null,
+            ).length,
+          }
+        : {}),
+    };
+  }
+
+  private requireGroupPoster(groupId: string, callerAuthId?: string): string {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    const caller = this.activeGroupCaller(callerAuthId);
+    const m = this.groupMembershipOf(groupId, caller);
+    if (!caller || m?.status !== "active") {
+      throw new Error("Only members of this group can post here");
+    }
+    if (group.archived_at) {
+      throw new Error("This group is archived; its discussion is read-only.");
+    }
+    if (
+      group.posting_policy === "leads" &&
+      m.role !== "lead" &&
+      !this.isAdmin(callerAuthId ?? this.currentUser?.id)
+    ) {
+      throw new Error("Only this group's leads can post here.");
+    }
+    if (
+      group.conduct_text != null &&
+      m.conduct_version_accepted !== group.conduct_version
+    ) {
+      throw new Error(
+        "Please accept this group's current code of conduct first.",
+      );
+    }
+    return caller;
+  }
+
+  private messageBody(body: string): string {
+    const clean = (body ?? "").replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+    if (clean.length < 1 || clean.length > 2000) {
+      throw new Error("A message must be 1 to 2000 characters.");
+    }
+    return clean;
+  }
+
+  postGroupMessage(groupId: string, body: string, callerAuthId?: string) {
+    const caller = this.requireGroupPoster(groupId, callerAuthId);
+    const m: MockGroupMessage = {
+      id: safeUuid(),
+      group_id: groupId,
+      author_id: caller,
+      body: this.messageBody(body),
+      created_at: new Date().toISOString(),
+      edited_at: null,
+      deleted_at: null,
+      hidden_at: null,
+      hidden_by: null,
+      hidden_reason: null,
+      pinned_at: null,
+      pinned_by: null,
+    };
+    this.groupMessages.push(m);
+    this.notify();
+    return this.messageJson(m, caller, false);
+  }
+
+  private findMessage(messageId: string): MockGroupMessage {
+    const m = this.groupMessages.find((x) => x.id === messageId);
+    if (!m) throw new Error("Message not found");
+    return m;
+  }
+
+  editGroupMessage(messageId: string, body: string, callerAuthId?: string) {
+    const m = this.findMessage(messageId);
+    const caller = this.groupCaller(callerAuthId)?.member_id ?? null;
+    if (m.author_id !== caller)
+      throw new Error("Only the author can edit a message");
+    if (m.deleted_at) throw new Error("A deleted message cannot be edited.");
+    if (m.hidden_at) throw new Error("A hidden message cannot be edited.");
+    this.requireGroupPoster(m.group_id, callerAuthId);
+    m.body = this.messageBody(body);
+    m.edited_at = new Date().toISOString();
+    this.notify();
+    return this.messageJson(m, caller, false);
+  }
+
+  deleteGroupMessage(messageId: string, callerAuthId?: string) {
+    const m = this.findMessage(messageId);
+    const caller = this.groupCaller(callerAuthId)?.member_id ?? null;
+    if (!caller || m.author_id !== caller)
+      throw new Error("Only the author can delete a message");
+    if (m.deleted_at)
+      return {
+        success: true as const,
+        message_id: messageId,
+        already_deleted: true,
+      };
+    m.body = null;
+    m.deleted_at = new Date().toISOString();
+    m.pinned_at = null;
+    m.pinned_by = null;
+    this.notify();
+    return {
+      success: true as const,
+      message_id: messageId,
+      already_deleted: false,
+    };
+  }
+
+  reportGroupMessage(messageId: string, reason: string, callerAuthId?: string) {
+    const m = this.findMessage(messageId);
+    const caller = this.activeGroupCaller(callerAuthId);
+    if (
+      !caller ||
+      this.groupMembershipOf(m.group_id, caller)?.status !== "active"
+    ) {
+      throw new Error("Only members of this group can report its messages");
+    }
+    if (m.author_id === caller)
+      throw new Error("You cannot report your own message.");
+    if (m.deleted_at) throw new Error("This message was deleted.");
+    const clean = reason?.trim() ?? "";
+    if (clean.length < 3 || clean.length > 500) {
+      throw new Error(
+        "Say in 3 to 500 characters what is wrong with the message.",
+      );
+    }
+    if (
+      this.groupMessageReports.some(
+        (r) => r.message_id === messageId && r.reporter_id === caller,
+      )
+    ) {
+      return {
+        success: true as const,
+        message_id: messageId,
+        status: "already_reported" as const,
+      };
+    }
+    this.groupMessageReports.push({
+      id: safeUuid(),
+      message_id: messageId,
+      reporter_id: caller,
+      reason: clean,
+      created_at: new Date().toISOString(),
+      resolved_at: null,
+      resolved_by: null,
+      resolution: null,
+    });
+    this.notify();
+    return {
+      success: true as const,
+      message_id: messageId,
+      status: "reported" as const,
+    };
+  }
+
+  moderateGroupMessage(
+    messageId: string,
+    action: "hide" | "unhide" | "pin" | "unpin" | "dismiss_reports",
+    reason?: string | null,
+    callerAuthId?: string,
+  ) {
+    if (
+      !["hide", "unhide", "pin", "unpin", "dismiss_reports"].includes(action)
+    ) {
+      throw new Error(
+        "Action must be hide, unhide, pin, unpin or dismiss_reports",
+      );
+    }
+    const m = this.findMessage(messageId);
+    const caller = this.requireGroupManager(m.group_id, callerAuthId);
+    const clean = reason?.trim() || null;
+    if (clean != null && clean.length > 500)
+      throw new Error("The reason must be at most 500 characters.");
+    const now = new Date().toISOString();
+    const open = this.groupMessageReports.filter(
+      (r) => r.message_id === messageId && r.resolved_at == null,
+    );
+    let resolved = 0;
+    const resolve = (resolution: "hidden" | "dismissed") => {
+      for (const r of open) {
+        r.resolved_at = now;
+        r.resolved_by = caller;
+        r.resolution = resolution;
+      }
+      resolved = open.length;
+    };
+    if (action === "hide") {
+      if (m.deleted_at || m.hidden_at)
+        throw new Error("This message is already hidden or deleted.");
+      if (!clean || clean.length < 3) {
+        throw new Error(
+          "Give a reason of 3 to 500 characters; the author will see it.",
+        );
+      }
+      m.hidden_at = now;
+      m.hidden_by = caller;
+      m.hidden_reason = clean;
+      m.pinned_at = null;
+      m.pinned_by = null;
+      resolve("hidden");
+    } else if (action === "unhide") {
+      if (!m.hidden_at) throw new Error("This message is not hidden.");
+      m.hidden_at = null;
+      m.hidden_by = null;
+      m.hidden_reason = null;
+    } else if (action === "pin") {
+      if (m.deleted_at || m.hidden_at)
+        throw new Error("A hidden or deleted message cannot be pinned.");
+      if (!m.pinned_at) {
+        if (
+          this.groupMessages.filter(
+            (x) => x.group_id === m.group_id && x.pinned_at,
+          ).length >= 3
+        ) {
+          throw new Error(
+            "A group can pin at most 3 messages. Unpin one first.",
+          );
+        }
+        m.pinned_at = now;
+        m.pinned_by = caller;
+      }
+    } else if (action === "unpin") {
+      m.pinned_at = null;
+      m.pinned_by = null;
+    } else {
+      resolve("dismissed");
+    }
+    this.notify();
+    return {
+      success: true as const,
+      message_id: messageId,
+      action,
+      reports_resolved: resolved,
+    };
+  }
+
+  getGroupMessages(
+    groupId: string,
+    before?: string | null,
+    limit?: number | null,
+    callerAuthId?: string,
+  ) {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) throw new Error("Group not found");
+    const admin = this.isAdmin(callerAuthId ?? this.currentUser?.id);
+    const caller = this.activeGroupCaller(callerAuthId);
+    const ms = this.groupMembershipOf(groupId, caller);
+    if (!admin && ms?.status !== "active") {
+      throw new Error("Only members of this group can read its discussion");
+    }
+    const moderator = admin || this.groupIsLead(groupId, caller);
+    const n = Math.min(Math.max(limit ?? 50, 1), 100);
+    const all = this.groupMessages
+      .filter((m) => m.group_id === groupId)
+      .sort((a, b) =>
+        a.created_at === b.created_at
+          ? b.id.localeCompare(a.id)
+          : b.created_at.localeCompare(a.created_at),
+      );
+    return {
+      group_id: groupId,
+      can_moderate: moderator,
+      can_post:
+        ms?.status === "active" &&
+        !group.archived_at &&
+        (group.posting_policy === "members" || ms.role === "lead" || admin) &&
+        (group.conduct_text == null ||
+          ms.conduct_version_accepted === group.conduct_version),
+      messages: all
+        .filter((m) => !before || m.created_at < before)
+        .slice(0, n)
+        .map((m) => this.messageJson(m, caller, moderator)),
+      pinned: all
+        .filter((m) => m.pinned_at)
+        .sort((a, b) => (b.pinned_at ?? "").localeCompare(a.pinned_at ?? ""))
+        .map((m) => this.messageJson(m, caller, moderator)),
+    };
+  }
+
+  getGroupMessageReports(callerAuthId?: string) {
+    if (!this.isAdmin(callerAuthId ?? this.currentUser?.id))
+      throw new Error("Not authorized");
+    const caller = this.activeGroupCaller(callerAuthId);
+    const open = this.groupMessageReports.filter((r) => r.resolved_at == null);
+    const ids = [...new Set(open.map((r) => r.message_id))];
+    const first = (id: string) =>
+      open
+        .filter((r) => r.message_id === id)
+        .map((r) => r.created_at)
+        .sort()[0] ?? "";
+    return {
+      messages: ids
+        .sort((a, b) => first(a).localeCompare(first(b)))
+        .map((id) => {
+          const m = this.findMessage(id);
+          return {
+            ...this.messageJson(m, caller, true),
+            group_name:
+              this.groups.find((g) => g.id === m.group_id)?.name ?? "",
+            reports: open
+              .filter((r) => r.message_id === id)
+              .sort((a, b) => a.created_at.localeCompare(b.created_at))
+              .map((r) => ({
+                reporter_name: this.memberName(r.reporter_id),
+                reason: r.reason,
+                created_at: r.created_at,
+              })),
+          };
+        }),
     };
   }
 

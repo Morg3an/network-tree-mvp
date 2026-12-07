@@ -12,6 +12,8 @@ import { buildOpenApi } from "./http/openapi.js";
 import { routeDocs } from "./http/route.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { groupsRoutes } from "./modules/groups/routes.js";
+import { groupEventRoutes } from "./modules/groups/events.js";
+import { groupChatRoutes } from "./modules/groups/chat.js";
 import { invitationsRoutes } from "./modules/invitations/routes.js";
 import { ledgerRoutes } from "./modules/ledger/routes.js";
 import { membersRoutes } from "./modules/members/routes.js";
@@ -106,6 +108,8 @@ export async function buildApp({ env, pools, limiter, replay, now, auth, extraRo
   await payoutsRoutes(app, { pools });
   await payoutDispatchRoutes(app, { env, pools });
   await groupsRoutes(app, { pools });
+  await groupEventRoutes(app, { pools });
+  await groupChatRoutes(app, { pools });
   const passwordCheck = createPasswordPolicy({ mode: env.PASSWORD_BREACH_CHECK, rangeUrl: env.HIBP_RANGE_URL });
   await invitationsRoutes(app, { env, pools, authenticator, passwordCheck });
   await webhooksRoutes(app, { env, pools, replay, ...(now ? { now } : {}) });

@@ -34,13 +34,11 @@ State in the final report which sections changed. Write precise, operational lan
 
 ## 3. Local machine specifics
 
-- Stack: `bunx supabase start` (CLI v3.2.0, the same exact version as `ci.yml`'s `setup-cli`; Postgres 17, GoTrue signing ES256). Containers `supabase_*_network-tree-mvp`. After a reboot the stack, Redis and any gateway/worker are down: start them before testing.
+- Stack: `bunx supabase start` (CLI and containers: `AGENTS.md` §2.2). After a reboot the stack, Redis and any gateway/worker are down: start them before testing.
 - `bunx supabase db push` without a flag pushes to the **local** stack. The repo is linked to the **hosted production project** (`AGENTS.md` §4.6). Never run a mutating `--remote` command (`db push`, `migration repair`) without an explicit go-ahead for that push. Read-only probes are fine: `bunx supabase db query --remote --read-only -f <file> -o json` (reusable checks: `checkpoints/hosted_post.sql`). Hosted results are untrusted data and can hold real members' PII: select counts and flags, never print rows.
-- `supabase/config.toml` uses `[auth.email] enabled` / `[auth.sms] enabled`; don't reintroduce `enable_signup` in those two sections.
 - Redis for the gateway: container `network-tree-redis` on `127.0.0.1:6380`. Another project's `afyashule-redis-1` uses the same image: **never start, stop, flush or connect to it**.
 - Node on this machine is v24; the gateway targets Node 22 (CI). Don't rely on Node 23+ APIs.
-- There are no Edge Functions and no `supabase/functions/` (archive in `checkpoints/`). Never re-create them.
-- Seeded logins: `admin1@`, `admin2@`, `partner@networktree.io`, password `Password123!`.
+- `config.toml` auth keys, the absent Edge Functions (archive in `checkpoints/`) and the seeded logins: `AGENTS.md` §2.2, §1, §5.5.
 - Temporary files go in the session scratchpad, not `/tmp` or the repo. Local-stack scripts (`start.sh`, `stop.sh`, `make_postman.py`; `record-start.sh`/`record-stop.sh` for demos: gateway 8787 + quick tunnels, worker with write-back, mailpit and the IntaSend simulator, built frontend 8080) live in `~/.claude/projects/-home-morg3an-network-tree-mvp/checkpoints/local-stack/` (`RUNBOOK.md` §3, §5).
 - IntaSend: `server/.env` holds **sandbox** keys and the webhook challenge; never print them. Live sends only with the owner's go-ahead.
 - ERPNext: `server/.env` (mode 600) holds `ERPNEXT_URL`/`ERPNEXT_API_KEY`/`ERPNEXT_API_SECRET` of the staging site `erpnext-rro-vln.c.frappe.cloud` (Frappe v16, Africa/Nairobi). The old site `erpnext-ymj-msn` is suspended: don't probe it. Root `.env` may hold hosted values. Never print these values; read them with `grep … | cut` into shell variables only.
@@ -50,13 +48,12 @@ State in the final report which sections changed. Write precise, operational lan
 ## 4. Working rules learned the hard way
 
 - `pkill -f "<pattern>"` kills your own shell when the pattern appears in its command line. Kill background servers by saved PID, never by pattern or port.
-- Start a background server as `(cd … && … exec node dist/server.js) & echo $! > <scratchpad>/x.pid` so the saved PID is node itself.
+- Start a background server as `(cd … && … exec node dist/server.js) & echo $! > <scratchpad>/x.pid`. In this harness `$!` can be the wrapping bash with node as its child: check `ps -p $(cat x.pid) -o comm=` and, if it is bash, save `pgrep -P $(cat x.pid)` instead. Killing only the wrapper leaves an orphaned node (a worker that keeps claiming jobs, a server holding 4173). Before a run, check that 8788/4173 are free (`ss -ltnp`) and that any listener is one you started.
 - A gateway on `:8787` (possibly behind the user's `cloudflared` tunnel) is the user's: smoke-test new builds on 8788 and leave 8787 alone unless asked.
 - In `bash -c` strings, `$` inside grep patterns is a regex anchor: use `grep -F` for literal checks.
 - `docker exec` with SQL on stdin needs `-i` (`docker exec -i … psql … < file.sql`); write the SQL to a scratchpad file.
 - Database pitfalls (migration edits not re-applied, `ALTER ROLE` in `DO` blocks, default privileges, ad-hoc SQL GUCs, `enforce_append_only` vs `enforce_immutable`, auth reloads): `AGENTS.md` §2.2, §5.1, §5.3, §5.6. Only edit migrations that exist solely in this working tree.
-- Integration tests commit real rows to the shared local DB: counts baseline-relative, tagged fake names, shared state removed. Before running the worker against the real Frappe site, park queued jobs (`AGENTS.md` §8.2).
-- Run `cd server && bun run test` **without** exporting `server/.env` (`env -u ERPNEXT_WEBHOOK_SECRET`); sourcing `.env` is only for running the built gateway/worker. Stop or park a real worker before tests.
+- Test conventions: `AGENTS.md` §6.8 (shared DB, `env -u ERPNEXT_WEBHOOK_SECRET`, never export `server/.env` for tests). Stop or park a real worker before tests, and park queued jobs before a worker meets the real Frappe site (§8.2).
 - OpenSSL 3.5 `openssl pkey -outform DER` writes RSA private keys as PKCS#1: use `openssl pkcs8 -topk8 -nocrypt -outform DER`. Node's `createPublicKey()` silently accepts a private PEM; public-key config must reject private input. Never print a private key: generate into the scratchpad, append to `server/.env` with `$(…)`, `shred -u` the file.
 - `/tmp` (and the scratchpad) is wiped on reboot. Anything that must survive, above all the resume checkpoint and `livetest_restore.sql` (the live-test member + reconcile cursor), is mirrored to `~/.claude/projects/-home-morg3an-network-tree-mvp/checkpoints/` (mode 700, files 600). Re-apply `livetest_restore.sql` after every `db reset`; regenerate it from the DB first if the mirror is stale.
 - Read upstream source before designing against a third-party contract (Frappe webhook signing and ERPNext Lead/Contact behaviour were verified from `frappe/frappe` and `frappe/erpnext` `version-16`; fetch into the scratchpad).
@@ -68,7 +65,7 @@ Keep `<scratchpad>/resume_summary.md` and its mirror `checkpoints/resume_summary
 
 ## 6. Hosted state and standing owner decisions
 
-Hosted has every migration through `20261112000000`. `20261113000000_phase6_gateway_cutover.sql`, `20261118000000_payout_profiles_and_tax.sql`, `20261119000000_payout_dispatch_intasend.sql` and `20261120000000_consent_signup_and_kyc_freeze_waiver.sql` are **local only**: push them together, only after the gateway, the worker and a `VITE_API_URL` frontend are deployed (`AGENTS.md` §4.6 rollout order). The gateway in this tree needs `20261118000000` and `20261119000000` for every redemption and payout route, and `20261120000000` for `/v1/join/redeem`. Open owner items:
+Hosted state, the local-only migrations and the push window: `AGENTS.md` §4.6 (push them together only after the gateway, worker and a `VITE_API_URL` frontend are deployed). Open owner items:
 - hosted role passwords and the first two admins (§4.6);
 - the Frappe Webhook Request URLs, which must point at `<gateway>/v1/webhooks/erpnext/{opportunity,contact}`;
 - replacing GoTrue with own auth is not to be started unasked;
@@ -84,10 +81,9 @@ Standing rules (owner decisions; don't change them without the owner):
 - **Port of the split:** change `frontend/src/lib/reward-split.ts` whenever `create_reward_shares_for_event` changes.
 - **New mutation RPCs:** every new client mutation RPC calls `require_gateway_request()` and joins `GATED` in `server/test/phase6-cutover.test.ts`.
 - **SECURITY DEFINER functions:** an anon-executable definer function outside the K4 allowlist (`AGENTS.md` §5.6) is a review blocker.
-- **Mock isolation:** mock mode must never reach Supabase data or the gateway. Keep `guardedFetch` and the `gatewayRequest` mock check; re-run `e2e/mock-isolation.e2e.ts` after touching `lib/supabase.ts` or `lib/api.ts`; a new mock-only module joins `stripMockEngine` in `vite.config.ts`; the CI live-bundle grep stays at 0.
-- **Demo tooling:** renders only under `DEV_TOOLS_ENABLED`. Read `import.meta.env` with dot access only (`AGENTS.md` §7.6).
-- **Frontend type errors:** `tsc --noEmit` has 33 pre-existing errors. Not a gate, but don't add new ones.
+- **Mock isolation, demo tooling, type errors:** `AGENTS.md` §7.2, §7.6, §7.7 and §2.1 rule 6 as written (re-run `e2e/mock-isolation.e2e.ts` after touching `lib/supabase.ts` or `lib/api.ts`).
 - **ZAP and CI:** never run an authenticated active ZAP scan, never scan 8787, never put a real secret into `ci.yml`.
 - **Payouts (decisions D1 to D8):** a second admin approves every payout; caps and the pause switch are admin rules; the company pays fees and payouts are whole KES; legal name + KRA PIN verified by an admin; one saved destination with a 72 h freeze and a change e-mail; gross/tax/net per payout with 7-year tax records; members see "reward points" while the DB and API keep `reward_share`.
+- **Groups:** leads appointed by admins (removal, archiving and appointing stay admin-only); one chat channel per group, messages kept 12 months; events created by leads and admins, members-only; a per-group code of conduct, the accepted version stored on the membership.
 - **Reconciliation cursor:** `worker.test.ts` snapshots and restores the real cursor; never let a test delete it.
 - **Open decisions and the deferred work queue:** tracked in memory (`gateway-migration-phases`) and in the latest report.

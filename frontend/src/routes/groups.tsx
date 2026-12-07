@@ -1,43 +1,60 @@
 // frontend/src/routes/groups.tsx
 //
-// Practice groups + positive-only network leaderboard (AGENTS.md §8.1/§8.2).
-// Group access is table-backed (Phase 1b): the catalogue rides public.group,
-// join state rides public.group_membership, and eligibility (active status,
-// net-positive standing, per-group bar) is enforced server-side by the
-// request_to_join_group RPC — the client only renders the resulting state.
-// Rankings show ONLY positive badges — raw peer standing scores are never
-// rendered for partners (§8.2). Group content is disabled for members whose
-// account is not active.
+// Groups (AGENTS.md §5.3 "Groups") + the positive-only network leaderboard.
+// The catalogue rides GET /v1/groups; every eligibility rule (active status,
+// net-positive standing, admin-only, minimum standing, archived, join policy,
+// capacity, code of conduct) runs inside request_to_join_group, so the client
+// only renders the resulting state. Invitations are accepted or declined here.
+// Groups never touch the ledger: joining earns no reward points. Rankings
+// show ONLY positive badges; raw peer standing scores are never rendered for
+// partners. Group actions are disabled for members whose account is not
+// active (leaving still works).
 
-import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  Archive,
   Award,
   Check,
   Crown,
   Loader2,
   Lock,
   LockOpen,
+  Mail,
+  Pencil,
+  Plus,
   ShieldAlert,
+  ShieldCheck,
   Trophy,
   Users,
   X,
 } from "lucide-react";
 import { requireAuth } from "@/lib/route-guards";
 import { AppShell } from "@/components/layout/AppShell";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { GroupFormDialog } from "@/components/groups/GroupFormDialog";
+import { ConductDialog } from "@/components/groups/ConductDialog";
+import { ReportedMessagesCard } from "@/components/groups/ReportedMessagesCard";
 import { useCurrentMember, useIsAdmin } from "@/hooks/use-member";
 import { useNetwork } from "@/hooks/use-network";
 import {
   useDecideGroupMembership,
-  useGroups,
-  useMyGroupMemberships,
+  useGroupCatalogue,
+  useLeaveGroup,
   usePendingGroupMemberships,
   useRequestToJoinGroup,
   type Group,
-  type MembershipStatus,
+  type GroupMembershipRow,
 } from "@/hooks/use-groups";
 
 export const Route = createFileRoute("/groups")({
@@ -68,79 +85,122 @@ export const Route = createFileRoute("/groups")({
 function GroupsPage() {
   const { data: member, isLoading: memberLoading } = useCurrentMember();
   const { data: isAdmin } = useIsAdmin();
-  const { data: groups, isLoading: groupsLoading, error } = useGroups();
-  const { data: memberships, isLoading: membershipsLoading } =
-    useMyGroupMemberships();
+  const { data: catalogue, isLoading, error } = useGroupCatalogue();
+  const [editing, setEditing] = useState<Group | "new" | null>(null);
 
+  const admin = isAdmin === true;
   const ownScore = Number(member?.standing_score ?? 0);
-  // Account gate (AGENTS.md §8.1): group content is disabled unless the
-  // member record is active. Standing still shows; actions do not.
   const accountActive = member?.status === "active";
+  const groups = catalogue?.groups ?? [];
+  const byGroup = new Map<string, GroupMembershipRow>();
+  for (const m of catalogue?.memberships ?? []) byGroup.set(m.group_id, m);
 
-  const membershipsByGroup = new Map<string, MembershipStatus>();
-  for (const m of memberships ?? []) {
-    // Non-admin members only ever see their own rows (RLS). Admins may see
-    // duplicates for the same group from other members — prefer their own.
-    if (member && m.member_id === member.id) {
-      membershipsByGroup.set(m.group_id, m.status);
-    }
-  }
-
-  const activeMemberships = [...membershipsByGroup.entries()].filter(
-    ([, status]) => status === "active",
-  );
+  const mine = groups.filter((g) => {
+    const status = byGroup.get(g.id)?.status;
+    return status === "active" || status === "pending" || status === "invited";
+  });
+  const browse = groups.filter((g) => !mine.includes(g));
 
   return (
     <div className="max-w-5xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Groups</h1>
         <p className="text-sm text-muted-foreground">
-          Practice areas defined by network administrators — request to join and
-          see which squads you already ride with.
+          Groups bring together members who work in the same practice area. Some
+          are open, some review requests (a group lead or an administrator
+          decides) and some are by invitation. Inside a group you find its
+          discussion, events and members. Groups earn no reward points and do
+          not change your standing.
         </p>
       </div>
 
-      {!memberLoading && !accountActive && (
+      {!memberLoading && member && !accountActive && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/10 p-4 text-sm text-amber-600 dark:text-amber-400">
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>
-            Your account is not active, so groups are locked. Contact a network
-            administrator to restore active standing.
+            Your account is not active, so you cannot join groups. You can still
+            leave a group or withdraw a request. Contact a network administrator
+            to restore active standing.
           </span>
         </div>
       )}
 
-      <Card className={accountActive ? undefined : "opacity-60"}>
+      {error && (
+        <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
+          <ShieldAlert className="h-4 w-4" />
+          <span>{error.message}</span>
+        </div>
+      )}
+
+      <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Users className="h-4 w-4 text-primary" />
-            Practice areas
+            <Check className="h-4 w-4 text-primary" />
+            My groups
           </CardTitle>
+          <CardDescription>
+            Groups you belong to, invitations and requests waiting for review.
+            Open a group for its discussion, events and members.
+          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          {error && (
-            <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
-              <ShieldAlert className="h-4 w-4" />
-              <span>{error.message}</span>
-            </div>
-          )}
-          {groupsLoading || membershipsLoading ? (
-            <Skeleton className="h-40 w-full" />
-          ) : (groups ?? []).length === 0 ? (
+        <CardContent className="space-y-2">
+          {isLoading ? (
+            <Skeleton className="h-16 w-full" />
+          ) : mine.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Practice groups are being set up by network administrators — they
-              will appear here once published.
+              You are not in any group yet. Pick one below.
+            </p>
+          ) : (
+            mine.map((group) => (
+              <MyGroupRow
+                key={group.id}
+                group={group}
+                membership={byGroup.get(group.id)!}
+                accountActive={accountActive}
+              />
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+          <div className="space-y-1.5">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Users className="h-4 w-4 text-primary" />
+              Browse groups
+            </CardTitle>
+            <CardDescription>
+              Some groups ask for a minimum standing or are for administrators
+              only; the card says so.
+            </CardDescription>
+          </div>
+          {admin && (
+            <Button size="sm" onClick={() => setEditing("new")}>
+              <Plus className="h-4 w-4" /> New group
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent>
+          {isLoading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : browse.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {groups.length === 0
+                ? "No groups have been set up yet."
+                : "You are in every group that is open."}
             </p>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
-              {(groups ?? []).map((group) => (
+              {browse.map((group) => (
                 <GroupCard
                   key={group.id}
                   group={group}
-                  membershipStatus={membershipsByGroup.get(group.id) ?? null}
+                  membership={byGroup.get(group.id) ?? null}
                   ownScore={ownScore}
-                  isAdmin={isAdmin === true}
+                  isAdmin={admin}
                   accountActive={accountActive}
+                  onEdit={() => setEditing(group)}
                 />
               ))}
             </div>
@@ -148,143 +208,353 @@ function GroupsPage() {
         </CardContent>
       </Card>
 
-      {activeMemberships.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Check className="h-4 w-4 text-primary" />
-              My groups ({activeMemberships.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {activeMemberships.map(([groupId]) => {
-              const group = (groups ?? []).find((g) => g.id === groupId);
-              if (!group) return null;
-              return (
-                <div
-                  key={groupId}
-                  className="flex items-center justify-between rounded-md border px-3 py-2 text-sm"
-                >
-                  <span className="font-medium">{group.name}</span>
-                  <Badge className="border-emerald-500/20 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400">
-                    <Award className="h-3 w-3" /> Member
-                  </Badge>
-                </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
+      {admin && <PendingRequestsCard />}
 
-      <PendingRequestsCard isAdmin={isAdmin === true} />
+      {admin && <ReportedMessagesCard />}
 
-      <LeaderboardCard
-        showScores={isAdmin === true}
-        isLoading={memberLoading}
+      <LeaderboardCard showScores={admin} isLoading={memberLoading} />
+
+      <GroupFormDialog
+        open={editing !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null);
+        }}
+        {...(editing && editing !== "new" ? { group: editing } : {})}
       />
     </div>
   );
 }
 
-function GroupCard({
+function MyGroupRow({
   group,
-  membershipStatus,
-  ownScore,
-  isAdmin,
+  membership,
   accountActive,
 }: {
   group: Group;
-  membershipStatus: MembershipStatus | null;
+  membership: GroupMembershipRow;
+  accountActive: boolean;
+}) {
+  const leave = useLeaveGroup();
+  const accept = useRequestToJoinGroup();
+  const [confirming, setConfirming] = useState(false);
+  const [reading, setReading] = useState(false);
+  const active = membership.status === "active";
+  const invited = membership.status === "invited";
+  const conductStale =
+    active &&
+    group.conduct_text != null &&
+    membership.conduct_version_accepted !== group.conduct_version;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+      <div className="min-w-0">
+        <Link
+          to="/groups/$id"
+          params={{ id: group.id }}
+          className="font-medium hover:underline"
+        >
+          {group.name}
+        </Link>
+        {membership.role === "lead" && (
+          <Badge variant="outline" className="ml-2 gap-1 text-[10px]">
+            <Crown className="h-3 w-3" /> Lead
+          </Badge>
+        )}
+        <p className="text-xs text-muted-foreground">
+          {active
+            ? `Member since ${new Date(
+                membership.decided_at ?? membership.created_at,
+              ).toLocaleDateString()}`
+            : invited
+              ? `Invited ${new Date(membership.created_at).toLocaleDateString()}`
+              : `Requested ${new Date(membership.created_at).toLocaleDateString()}`}
+          {group.archived_at ? " · archived" : ""}
+        </p>
+        {conductStale && (
+          <button
+            type="button"
+            className="text-xs text-amber-600 underline dark:text-amber-400"
+            onClick={() => setReading(true)}
+          >
+            The code of conduct changed. Accept it to post and answer events.
+          </button>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <StatusBadge status={membership.status} />
+        {invited && !confirming && (
+          <Button
+            size="sm"
+            disabled={!accountActive || accept.isPending}
+            onClick={() =>
+              group.conduct_text != null
+                ? setReading(true)
+                : accept.mutate({ groupId: group.id })
+            }
+          >
+            {accept.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+            Accept
+          </Button>
+        )}
+        {confirming ? (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-destructive/20 text-destructive hover:bg-destructive/10"
+              disabled={leave.isPending}
+              onClick={() =>
+                leave.mutate(
+                  { groupId: group.id },
+                  { onSettled: () => setConfirming(false) },
+                )
+              }
+            >
+              {leave.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              {active
+                ? "Confirm leave"
+                : invited
+                  ? "Confirm decline"
+                  : "Confirm withdraw"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setConfirming(true)}
+          >
+            {active ? "Leave" : invited ? "Decline" : "Withdraw request"}
+          </Button>
+        )}
+      </div>
+      {group.conduct_text != null && (
+        <ConductDialog
+          group={group}
+          open={reading}
+          onOpenChange={setReading}
+          actionLabel={invited ? "Accept and join" : "Accept"}
+        />
+      )}
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: GroupMembershipRow["status"] }) {
+  if (status === "active") {
+    return (
+      <Badge className="gap-1 border-emerald-500/20 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400">
+        <Award className="h-3 w-3" /> Member
+      </Badge>
+    );
+  }
+  if (status === "invited") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-sky-500/20 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+      >
+        <Mail className="h-3 w-3" /> Invited
+      </Badge>
+    );
+  }
+  if (status === "pending") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+      >
+        <Loader2 className="h-3 w-3" /> Waiting for review
+      </Badge>
+    );
+  }
+  if (status === "rejected" || status === "removed") {
+    return (
+      <Badge
+        variant="outline"
+        className="gap-1 border-destructive/20 bg-destructive/10 text-destructive"
+      >
+        <Lock className="h-3 w-3" />
+        {status === "rejected" ? "Request declined" : "Removed"}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="gap-1 text-[10px]">
+      <LockOpen className="h-3 w-3" /> Not a member
+    </Badge>
+  );
+}
+
+function GroupCard({
+  group,
+  membership,
+  ownScore,
+  isAdmin,
+  accountActive,
+  onEdit,
+}: {
+  group: Group;
+  membership: GroupMembershipRow | null;
   ownScore: number;
   isAdmin: boolean;
   accountActive: boolean;
+  onEdit: () => void;
 }) {
   const joinRequest = useRequestToJoinGroup();
-  const isMember = membershipStatus === "active";
-  const isPending = membershipStatus === "pending";
-  const isRejected = membershipStatus === "rejected";
+  const [reading, setReading] = useState(false);
+  const status = membership?.status ?? null;
+  const archived = group.archived_at != null;
   const adminOnly = group.admin_only && !isAdmin;
+  const inviteOnly = group.join_policy === "invite";
   const meetsBar =
     group.min_standing_score == null || ownScore >= group.min_standing_score;
-  const locked = adminOnly || !accountActive || !meetsBar;
+  const locked =
+    archived || adminOnly || inviteOnly || !accountActive || !meetsBar;
+  const declined = status === "rejected" || status === "removed";
+  const full =
+    group.capacity != null &&
+    group.member_count != null &&
+    group.member_count >= group.capacity;
+  const joinsAtOnce =
+    group.join_policy === "open" && !full && status !== "removed";
+  const join = () =>
+    group.conduct_text != null
+      ? setReading(true)
+      : joinRequest.mutate({ groupId: group.id });
 
   return (
-    <div className="rounded-lg border p-4 text-sm">
+    <div className="flex flex-col rounded-lg border p-4 text-sm">
       <div className="flex items-start justify-between gap-2">
-        <p className="font-medium">{group.name}</p>
-        {isMember ? (
-          <Badge className="gap-1 border-emerald-500/20 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400">
-            <Award className="h-3 w-3" /> Member
-          </Badge>
-        ) : isPending ? (
-          <Badge
-            variant="outline"
-            className="gap-1 border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+        <div className="min-w-0">
+          <Link
+            to="/groups/$id"
+            params={{ id: group.id }}
+            className="font-medium hover:underline"
           >
-            <Loader2 className="h-3 w-3" /> Waiting for review
-          </Badge>
-        ) : isRejected ? (
-          <Badge
-            variant="outline"
-            className="gap-1 border-destructive/20 bg-destructive/10 text-destructive"
-          >
-            <Lock className="h-3 w-3" /> Request declined
-          </Badge>
-        ) : (
-          <Badge variant="outline" className="gap-1 text-[10px]">
-            <LockOpen className="h-3 w-3" /> Not a member
-          </Badge>
-        )}
+            {group.name}
+          </Link>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {archived && (
+              <Badge variant="outline" className="gap-1 text-[10px]">
+                <Archive className="h-3 w-3" /> Archived
+              </Badge>
+            )}
+            {group.admin_only && (
+              <Badge variant="outline" className="gap-1 text-[10px]">
+                <ShieldCheck className="h-3 w-3" /> Administrators only
+              </Badge>
+            )}
+            <Badge variant="outline" className="text-[10px]">
+              {group.join_policy === "open"
+                ? "Open"
+                : group.join_policy === "request"
+                  ? "By request"
+                  : "Invitation only"}
+            </Badge>
+            {group.visibility === "unlisted" && (
+              <Badge variant="outline" className="text-[10px]">
+                Unlisted
+              </Badge>
+            )}
+            {full && (
+              <Badge variant="outline" className="text-[10px]">
+                Full
+              </Badge>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {isAdmin && (
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7"
+              aria-label={`Edit ${group.name}`}
+              onClick={onEdit}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          <StatusBadge status={status ?? "left"} />
+        </div>
       </div>
       {group.description && (
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="mt-2 text-xs text-muted-foreground">
           {group.description}
         </p>
       )}
-      {group.min_standing_score != null && (
-        <p className="mt-1 text-xs text-muted-foreground">
-          Standing bar: {group.min_standing_score.toLocaleString()}
-          {meetsBar ? " · you meet it" : " · not met yet"}
+      <p className="mt-2 text-xs text-muted-foreground">
+        {group.member_count != null &&
+          `${group.member_count}${
+            group.capacity != null ? ` of ${group.capacity}` : ""
+          } member${group.member_count === 1 ? "" : "s"}`}
+        {group.member_count != null && " · "}
+        {group.min_standing_score == null
+          ? "No standing requirement"
+          : `Needs standing ${group.min_standing_score.toLocaleString()}${
+              meetsBar ? " (you meet it)" : " (not met yet)"
+            }`}
+      </p>
+      {declined && membership?.decided_reason && (
+        <p className="mt-2 rounded-md bg-muted px-2 py-1 text-xs">
+          Reason: {membership.decided_reason}
         </p>
       )}
-      {!isMember && !isPending && (
+      <div className="mt-auto pt-3">
         <Button
           size="sm"
           variant="outline"
-          className="mt-3 w-full"
+          className="w-full"
           disabled={locked || joinRequest.isPending}
-          onClick={() =>
-            joinRequest.mutate({
-              groupId: group.id,
-            })
-          }
+          onClick={join}
         >
           {joinRequest.isPending ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : locked ? (
             <Lock className="h-4 w-4" />
           ) : null}
-          {adminOnly
-            ? "Admins only"
-            : !accountActive
-              ? "Locked — account not active"
-              : !meetsBar
-                ? "Standing bar not met"
-                : isRejected
-                  ? "Request to Join again"
-                  : "Request to Join"}
+          {archived
+            ? "Not taking new members"
+            : adminOnly
+              ? "Administrators only"
+              : !accountActive
+                ? "Locked: account not active"
+                : !meetsBar
+                  ? "Standing requirement not met"
+                  : inviteOnly
+                    ? "By invitation only"
+                    : joinsAtOnce
+                      ? "Join"
+                      : declined || status === "left"
+                        ? "Request to join again"
+                        : full
+                          ? "Full: request a place"
+                          : "Request to join"}
         </Button>
+      </div>
+      {group.conduct_text != null && (
+        <ConductDialog
+          group={group}
+          open={reading}
+          onOpenChange={setReading}
+          actionLabel={joinsAtOnce ? "Accept and join" : "Accept and request"}
+        />
       )}
     </div>
   );
 }
 
-/** Admin-only queue of pending join requests (approve / reject). */
-function PendingRequestsCard({ isAdmin }: { isAdmin: boolean }) {
+/** Admin queue of pending join requests (approve, or reject with a reason). */
+function PendingRequestsCard() {
   const { data: pending, isLoading } = usePendingGroupMemberships();
-  const decide = useDecideGroupMembership();
-
-  if (!isAdmin) return null;
 
   return (
     <Card>
@@ -293,6 +563,11 @@ function PendingRequestsCard({ isAdmin }: { isAdmin: boolean }) {
           <Users className="h-4 w-4 text-primary" />
           Join requests awaiting review
         </CardTitle>
+        <CardDescription>
+          Requests in every group. Group leads decide their own group's requests
+          on the group page. Someone else must decide your own request. A
+          rejection reason is shown to the member.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
         {isLoading ? (
@@ -302,54 +577,90 @@ function PendingRequestsCard({ isAdmin }: { isAdmin: boolean }) {
             No pending join requests.
           </p>
         ) : (
-          (pending ?? []).map((p) => (
-            <div
-              key={p.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
-            >
-              <div className="min-w-0">
-                <p className="truncate font-medium">
-                  {p.requester_name || p.requester_email || "Member"} →{" "}
-                  {p.group_name || "Group"}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  requested {new Date(p.created_at).toLocaleDateString()}
-                </p>
-              </div>
-              <div className="flex gap-1.5">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={decide.isPending}
-                  onClick={() =>
-                    decide.mutate({
-                      membershipId: p.id,
-                      action: "approve",
-                    })
-                  }
-                >
-                  <Check className="h-3.5 w-3.5" /> Approve
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={decide.isPending}
-                  className="border-destructive/20 text-destructive hover:bg-destructive/10"
-                  onClick={() =>
-                    decide.mutate({
-                      membershipId: p.id,
-                      action: "reject",
-                    })
-                  }
-                >
-                  <X className="h-3.5 w-3.5" /> Reject
-                </Button>
-              </div>
-            </div>
-          ))
+          (pending ?? []).map((p) => <PendingRow key={p.id} row={p} />)
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function PendingRow({
+  row,
+}: {
+  row: NonNullable<
+    ReturnType<typeof usePendingGroupMemberships>["data"]
+  >[number];
+}) {
+  const decide = useDecideGroupMembership();
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+
+  return (
+    <div className="space-y-2 rounded-md border px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate font-medium">
+            {row.requester_name || row.requester_email || "Member"} →{" "}
+            {row.group_name || "Group"}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            requested {new Date(row.created_at).toLocaleDateString()}
+          </p>
+        </div>
+        {!rejecting && (
+          <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={decide.isPending}
+              onClick={() =>
+                decide.mutate({ membershipId: row.id, action: "approve" })
+              }
+            >
+              <Check className="h-3.5 w-3.5" /> Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={decide.isPending}
+              className="border-destructive/20 text-destructive hover:bg-destructive/10"
+              onClick={() => setRejecting(true)}
+            >
+              <X className="h-3.5 w-3.5" /> Reject
+            </Button>
+          </div>
+        )}
+      </div>
+      {rejecting && (
+        <div className="flex flex-wrap gap-1.5">
+          <Input
+            className="h-8 min-w-0 flex-1"
+            placeholder="Reason shown to the member (optional)"
+            maxLength={1000}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={decide.isPending}
+            className="border-destructive/20 text-destructive hover:bg-destructive/10"
+            onClick={() =>
+              decide.mutate({
+                membershipId: row.id,
+                action: "reject",
+                reason,
+              })
+            }
+          >
+            Confirm reject
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setRejecting(false)}>
+            Cancel
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
