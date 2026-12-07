@@ -25,6 +25,10 @@ import {
   useIsAdmin,
 } from "@/hooks/use-member";
 import { useUpdateRuleConfig, type RuleKey } from "@/hooks/use-rules";
+import {
+  AdminPayoutControls,
+  PayoutSettingsCard,
+} from "@/components/redeem/PayoutSettings";
 
 export const Route = createFileRoute("/settings")({
   beforeLoad: () => requireAuth(),
@@ -154,7 +158,7 @@ function SettingsPage() {
             <span>{currencyDefault}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">Level 1 reward share</span>
+            <span className="text-muted-foreground">Level 1 reward</span>
             <span>
               {percentages?.level_1 != null
                 ? `${(percentages.level_1 * 100).toFixed(0)}%`
@@ -162,7 +166,7 @@ function SettingsPage() {
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">Level 2 reward share</span>
+            <span className="text-muted-foreground">Level 2 reward</span>
             <span>
               {percentages?.level_2 != null
                 ? `${(percentages.level_2 * 100).toFixed(0)}%`
@@ -174,7 +178,10 @@ function SettingsPage() {
 
       {/* Consolidated configuration (UX audit): rule editing AND practice
           groups live in /settings — no separate admin settings tab. */}
+      {member?.status === "active" && <PayoutSettingsCard />}
+
       {isAdmin && <AdminRulesEditor rules={rules} />}
+      {isAdmin && <AdminPayoutControls rules={rules} />}
       {isAdmin && <PracticeGroupsEditor rules={rules} />}
     </div>
   );
@@ -519,7 +526,7 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
 
         <RuleRow
           label="L1 / L2 reward percentages"
-          hint="Shares of a confirmed event value flowing to the direct backer and their backer."
+          hint="Parts of a confirmed event's value paid to the direct backer and to their backer."
         >
           <div className="flex gap-2">
             <Input

@@ -23,6 +23,8 @@ export const LOCAL_DEFAULTS: Record<string, string> = {
   CORS_ORIGINS: "http://localhost:8080",
   // Project Redis (docker: network-tree-redis on 6380; CI service maps the same port).
   REDIS_URL: "redis://127.0.0.1:6380",
+  // Never call the real breach API from tests (password-policy.test.ts uses a local fake).
+  PASSWORD_BREACH_CHECK: "disabled",
 };
 
 export function testRedis(): Redis {
@@ -265,4 +267,38 @@ export async function postgrest(token: string, path: string, init: RequestInit =
   });
   if (!res.ok) throw new Error(`PostgREST ${path} → ${res.status} ${await res.text()}`);
   return res.json();
+}
+
+/** A syntactically valid, random KRA PIN (A + 9 digits + letter). */
+export function randomKraPin(): string {
+  const digits = Array.from({ length: 9 }, () => Math.floor(Math.random() * 10)).join("");
+  return `A${digits}${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
+}
+
+/**
+ * Owner fixture (migration 20261118000000): a payout profile verified by the
+ * seeded admin1 and an M-Pesa destination saved `changedHoursAgo` hours ago
+ * (default past the 72 h freeze), so the member can request and be paid.
+ * Pass `kyc: "pending"` or a recent `changedHoursAgo` to test the gates.
+ */
+export async function readyForPayout(
+  admin: pg.Pool,
+  memberId: string,
+  opts: { kyc?: "pending" | "verified" | "rejected"; changedHoursAgo?: number; phone?: string } = {},
+): Promise<{ kraPin: string; phone: string }> {
+  const kraPin = randomKraPin();
+  const phone = opts.phone ?? `2547${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`;
+  const kyc = opts.kyc ?? "verified";
+  const decided = kyc !== "pending";
+  await admin.query(
+    `insert into public.member_payout_profile (member_id, legal_name, kra_pin, kyc_status, kyc_decided_by, kyc_decided_at)
+     values ($1, 'Test Payee', $2, $3, $4, $5)`,
+    [memberId, kraPin, kyc, decided ? "b1111111-1111-4111-b111-111111111111" : null, decided ? new Date() : null],
+  );
+  await admin.query(
+    `insert into public.payout_destination (member_id, method, phone, changed_at)
+     values ($1, 'mpesa', $2, now() - make_interval(hours => $3::int))`,
+    [memberId, phone, opts.changedHoursAgo ?? 96],
+  );
+  return { kraPin, phone };
 }

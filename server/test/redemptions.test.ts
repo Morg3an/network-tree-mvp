@@ -9,22 +9,29 @@ import {
   loginTestMember,
   makeApp,
   postgrest,
+  readyForPayout,
   testEnv,
   type TestApp,
 } from "./helpers.js";
 import { canonicalJson, requestHash } from "../src/plugins/idempotency.js";
 
 /**
- * Phase 4: redemption routes. Balances are funded only on fresh members
- * (one confirmed event + one payable L1 share per `fund` call), and the two
- * deciding admins are fresh members with a member_role row that is revoked
- * again in afterAll — seed balances and the seed admin set never change.
+ * Phase 4 + payouts stage 1 (20261118000000): redemption routes. Balances are
+ * funded only on fresh members (one confirmed event + one payable L1 share per
+ * `fund` call), and the two deciding admins are fresh members with a
+ * member_role row that is revoked again in afterAll — seed balances and the
+ * seed admin set never change. Every member made by `member()` has a verified
+ * payout profile and an M-Pesa destination past the freeze (`readyForPayout`):
+ * these tests cover the balance gate, idempotency and the decision lifecycle;
+ * the payout gates themselves (KYC, freeze, caps, pause, tax) are in
+ * payouts.test.ts.
  *
  * Most tests use a permissive limiter (the redemption bucket is 3/min); the
  * bucket itself is tested on a second app with the real Redis limiter.
  */
 const SEED_ADMIN1_MEMBER = "b1111111-1111-4111-b111-111111111111";
 const MPESA = { method: "mpesa", phone: "+254700000001" } as const;
+const ref = () => `QX${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
 
 let t: TestApp;
 let limited: TestApp;
@@ -36,6 +43,7 @@ const freshAdmins: string[] = [];
 
 async function member(opts: { status?: string } = {}): Promise<Who> {
   const created = await createTestMember(admin, opts);
+  await readyForPayout(admin, created.memberId);
   return { ...created, token: await loginTestMember(admin, created) };
 }
 
@@ -85,8 +93,13 @@ const call = (method: "GET" | "POST", url: string, token?: string, payload?: unk
     ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
   });
 
-const decide = (token: string, id: string, status: string, reason?: string) =>
-  call("POST", `/v1/redemptions/${id}/decision`, token, { status, ...(reason ? { reason } : {}) });
+/** `paid` gets a fresh payment reference unless one is given. */
+const decide = (token: string, id: string, status: string, reason?: string, paymentReference?: string) =>
+  call("POST", `/v1/redemptions/${id}/decision`, token, {
+    status,
+    ...(reason ? { reason } : {}),
+    ...(status === "paid" ? { payment_reference: paymentReference ?? ref() } : {}),
+  });
 
 async function liquid(token: string): Promise<number> {
   const res = await call("GET", "/v1/rewards?limit=1", token);
@@ -137,39 +150,61 @@ afterAll(async () => {
 });
 
 describe("POST /v1/redemptions", () => {
-  it("201: pending request, payout details stored, display balance drops by the same amount", async () => {
+  it("201: pending request with the money snapshot and a masked destination, no payout PII; balance drops", async () => {
     const m = await member();
     await fund(m.memberId, 1000);
     expect(await liquid(m.token)).toBe(1000);
 
-    const res = await redeem(m.token, { request_amount: 600, payout_details: MPESA });
+    const res = await redeem(m.token, { request_amount: 600 });
     expect(res.statusCode).toBe(201);
     expect(res.headers["idempotent-replayed"]).toBeUndefined();
     const data = res.json().data;
-    expect(data).toMatchObject({ success: true, request_amount: 600, points_deducted: 600, fiat_value: 600, currency: "KES", status: "pending" });
+    expect(data).toMatchObject({
+      success: true,
+      request_amount: 600,
+      points_deducted: 600,
+      fiat_value: 600,
+      currency: "KES",
+      status: "pending",
+      gross_amount: 600,
+      tax_withheld: 0,
+      net_amount: 600,
+    });
+    expect(data.destination_hint).toMatch(/^2547\*{5}[0-9]{3}$/);
 
-    const { rows: stored } = await admin.query<{ metadata: unknown; member_id: string }>(
-      "select metadata, member_id from public.redemption_request where id = $1",
+    const { rows: stored } = await admin.query(
+      `select metadata, member_id, destination_method, destination_hint, destination_version,
+              gross_amount::float8 as gross, tax_rate::float8 as rate, tax_withheld::float8 as tax,
+              net_amount::float8 as net, approved_by, payment_reference
+         from public.redemption_request where id = $1`,
       [data.request_id],
     );
-    expect(stored[0]).toEqual({ metadata: MPESA, member_id: m.memberId });
+    expect(stored[0]).toEqual({
+      metadata: {},
+      member_id: m.memberId,
+      destination_method: "mpesa",
+      destination_hint: data.destination_hint,
+      destination_version: 1,
+      gross: 600,
+      rate: 0,
+      tax: 0,
+      net: 600,
+      approved_by: null,
+      payment_reference: null,
+    });
     expect(await liquid(m.token)).toBe(400);
     const view = (await postgrest(m.token, "my_rewards?select=liquid_standing&limit=1")) as { liquid_standing: number }[];
     expect(view[0]!.liquid_standing).toBe(400);
     expect(await oracle(m.memberId)).toBe(400);
   });
 
-  it("bank payout details are accepted and trimmed", async () => {
+  it("inline payout details are no longer accepted (the saved destination is used): 400, nothing written", async () => {
     const m = await member();
     await fund(m.memberId, 700);
-    const bank = { method: "bank", bank_name: " KCB ", account_number: "0011223344", account_name: "Test Member" };
-    const res = await redeem(m.token, { request_amount: 500, currency_code: "KES", payout_details: bank });
-    expect(res.statusCode).toBe(201);
-    const { rows: stored } = await admin.query<{ metadata: Record<string, unknown> }>(
-      "select metadata from public.redemption_request where id = $1",
-      [res.json().data.request_id],
-    );
-    expect(stored[0]!.metadata).toEqual({ ...bank, bank_name: "KCB" });
+    const res = await redeem(m.token, { request_amount: 500, currency_code: "KES", payout_details: MPESA });
+    expect(res.statusCode).toBe(400);
+    expect((res.json().error.issues as { path: string }[]).map((i) => i.path)).toContain("body");
+    expect(await rows(m.memberId)).toHaveLength(0);
   });
 
   describe("Idempotency-Key", () => {
@@ -177,11 +212,10 @@ describe("POST /v1/redemptions", () => {
       const m = await member();
       await fund(m.memberId, 1000);
       const key = randomUUID();
-      const body = { request_amount: 500, payout_details: MPESA };
-      const first = await redeem(m.token, body, key);
+      const first = await redeem(m.token, { request_amount: 500, currency_code: "KES" }, key);
       expect(first.statusCode).toBe(201);
       // Key order in the body does not matter (canonical hash).
-      const again = await redeem(m.token, { payout_details: { phone: MPESA.phone, method: "mpesa" }, request_amount: 500 }, key);
+      const again = await redeem(m.token, { currency_code: "KES", request_amount: 500 }, key);
       expect(again.statusCode).toBe(201);
       expect(again.headers["idempotent-replayed"]).toBe("true");
       expect(again.json().data).toEqual(first.json().data);
@@ -193,8 +227,8 @@ describe("POST /v1/redemptions", () => {
       const m = await member();
       await fund(m.memberId, 2000);
       const key = randomUUID();
-      expect((await redeem(m.token, { request_amount: 500, payout_details: MPESA }, key)).statusCode).toBe(201);
-      const res = await redeem(m.token, { request_amount: 600, payout_details: MPESA }, key);
+      expect((await redeem(m.token, { request_amount: 500 }, key)).statusCode).toBe(201);
+      const res = await redeem(m.token, { request_amount: 600 }, key);
       expect(res.statusCode).toBe(422);
       expect(res.json().error.code).toBe("idempotency_key_reuse");
       expect(await rows(m.memberId)).toHaveLength(1);
@@ -204,7 +238,7 @@ describe("POST /v1/redemptions", () => {
       const m = await member();
       await fund(m.memberId, 1000);
       for (const key of [null, "short", "has space inside", "x".repeat(256), "ключ-идемпотентности"]) {
-        const res = await redeem(m.token, { request_amount: 500, payout_details: MPESA }, key);
+        const res = await redeem(m.token, { request_amount: 500 }, key);
         expect(res.statusCode, String(key)).toBe(400);
         expect(res.json().error.code).toBe("idempotency_key_required");
       }
@@ -216,8 +250,8 @@ describe("POST /v1/redemptions", () => {
       await fund(a.memberId, 600);
       await fund(b.memberId, 600);
       const key = randomUUID();
-      const ra = await redeem(a.token, { request_amount: 500, payout_details: MPESA }, key);
-      const rb = await redeem(b.token, { request_amount: 500, payout_details: MPESA }, key);
+      const ra = await redeem(a.token, { request_amount: 500 }, key);
+      const rb = await redeem(b.token, { request_amount: 500 }, key);
       expect([ra.statusCode, rb.statusCode]).toEqual([201, 201]);
       expect(rb.headers["idempotent-replayed"]).toBeUndefined();
       expect(rb.json().data.request_id).not.toBe(ra.json().data.request_id);
@@ -227,7 +261,7 @@ describe("POST /v1/redemptions", () => {
       const m = await member();
       await fund(m.memberId, 500);
       const key = randomUUID();
-      const body = { request_amount: 800, payout_details: MPESA };
+      const body = { request_amount: 800 };
       const fail = await redeem(m.token, body, key);
       expect(fail.statusCode).toBe(422);
       expect(fail.json().error.message).toMatch(/Insufficient available balance/);
@@ -243,9 +277,7 @@ describe("POST /v1/redemptions", () => {
       const m = await member();
       await fund(m.memberId, 5000);
       const key = randomUUID();
-      const res = await Promise.all(
-        Array.from({ length: 10 }, () => redeem(m.token, { request_amount: 500, payout_details: MPESA }, key)),
-      );
+      const res = await Promise.all(Array.from({ length: 10 }, () => redeem(m.token, { request_amount: 500 }, key)));
       expect(res.map((r) => r.statusCode)).toEqual(Array(10).fill(201));
       expect(new Set(res.map((r) => r.json().data.request_id)).size).toBe(1);
       expect(res.filter((r) => r.headers["idempotent-replayed"] === "true")).toHaveLength(9);
@@ -257,9 +289,7 @@ describe("POST /v1/redemptions", () => {
   it("concurrency: 6 parallel requests of 500 against 1000 → exactly 2 succeed, balance never negative", async () => {
     const m = await member();
     await fund(m.memberId, 1000);
-    const res = await Promise.all(
-      Array.from({ length: 6 }, () => redeem(m.token, { request_amount: 500, payout_details: MPESA })),
-    );
+    const res = await Promise.all(Array.from({ length: 6 }, () => redeem(m.token, { request_amount: 500 })));
     const codes = res.map((r) => r.statusCode).sort();
     expect(codes).toEqual([201, 201, 422, 422, 422, 422]);
     for (const r of res.filter((x) => x.statusCode === 422)) {
@@ -270,15 +300,18 @@ describe("POST /v1/redemptions", () => {
     expect(await liquid(m.token)).toBe(0);
   });
 
-  it("RPC rules pass through as 422 with the RPC's message (minimum, currency)", async () => {
+  it("RPC rules pass through as 422 with the RPC's message (minimum, currency, whole units)", async () => {
     const m = await member();
     await fund(m.memberId, 1000);
-    const min = await redeem(m.token, { request_amount: 100, payout_details: MPESA });
+    const min = await redeem(m.token, { request_amount: 100 });
     expect(min.statusCode).toBe(422);
     expect(min.json().error.message).toMatch(/minimum/i);
-    const cur = await redeem(m.token, { request_amount: 500, currency_code: "USD", payout_details: MPESA });
+    const cur = await redeem(m.token, { request_amount: 500, currency_code: "USD" });
     expect(cur.statusCode).toBe(422);
     expect(cur.json().error.message).toMatch(/currency/i);
+    const frac = await redeem(m.token, { request_amount: 500.5 });
+    expect(frac.statusCode).toBe(422);
+    expect(frac.json().error.message).toMatch(/whole KES/);
     expect(await rows(m.memberId)).toHaveLength(0);
   });
 
@@ -286,15 +319,13 @@ describe("POST /v1/redemptions", () => {
     const m = await member();
     await fund(m.memberId, 1000);
     const cases: [unknown, string][] = [
-      [{ request_amount: 500 }, "body.payout_details"],
-      [{ request_amount: -5, payout_details: MPESA }, "body.request_amount"],
-      [{ request_amount: 500.00001, payout_details: MPESA }, "body.request_amount"],
-      [{ request_amount: "500", payout_details: MPESA }, "body.request_amount"],
-      [{ request_amount: 500, payout_details: { method: "mpesa", phone: "12" } }, "body.payout_details.phone"],
-      [{ request_amount: 500, payout_details: { method: "bank", bank_name: "KCB", account_number: "1" } }, "body.payout_details.account_name"],
-      [{ request_amount: 500, payout_details: { ...MPESA, note: "x" } }, "body.payout_details"],
-      [{ request_amount: 500, payout_details: { method: "paypal" } }, "body.payout_details.method"],
-      [{ request_amount: 500, payout_details: MPESA, member_id: E1.memberId }, "body"],
+      [{}, "body.request_amount"],
+      [{ request_amount: -5 }, "body.request_amount"],
+      [{ request_amount: 500.00001 }, "body.request_amount"],
+      [{ request_amount: "500" }, "body.request_amount"],
+      [{ request_amount: 500, currency_code: "K" }, "body.currency_code"],
+      [{ request_amount: 500, payout_details: MPESA }, "body"],
+      [{ request_amount: 500, member_id: E1.memberId }, "body"],
     ];
     for (const [body, path] of cases) {
       const res = await redeem(m.token, body);
@@ -308,15 +339,15 @@ describe("POST /v1/redemptions", () => {
   it("suspended → 403, anonymous → 401", async () => {
     const s = await member({ status: "suspended" });
     await fund(s.memberId, 1000);
-    expect((await redeem(s.token, { request_amount: 500, payout_details: MPESA })).statusCode).toBe(403);
-    expect((await redeem(undefined, { request_amount: 500, payout_details: MPESA })).statusCode).toBe(401);
+    expect((await redeem(s.token, { request_amount: 500 })).statusCode).toBe(403);
+    expect((await redeem(undefined, { request_amount: 500 })).statusCode).toBe(401);
     expect(await rows(s.memberId)).toHaveLength(0);
   });
 
   it("is audited (route pattern + 201)", async () => {
     const m = await member();
     await fund(m.memberId, 600);
-    const res = await redeem(m.token, { request_amount: 500, payout_details: MPESA });
+    const res = await redeem(m.token, { request_amount: 500 });
     expect(res.statusCode).toBe(201);
     const row = await eventually(async () => {
       const { rows: r } = await admin.query<{ route: string; status: number }>(
@@ -344,7 +375,7 @@ describe("GET /v1/redemptions (own) and GET /v1/admin/redemptions (queue)", () =
     m = await member();
     await fund(m.memberId, 2000);
     for (const amount of [500, 600]) {
-      expect((await redeem(m.token, { request_amount: amount, payout_details: MPESA })).statusCode).toBe(201);
+      expect((await redeem(m.token, { request_amount: amount })).statusCode).toBe(201);
     }
   });
 
@@ -364,20 +395,41 @@ describe("GET /v1/redemptions (own) and GET /v1/admin/redemptions (queue)", () =
     expect(everyone.length).toBeGreaterThan(0);
   });
 
-  it("admin queue: parity with PostgREST, total and status filter", async () => {
+  it("admin queue: the request rows equal PostgREST's, total and status filter", async () => {
     const res = await call("GET", "/v1/admin/redemptions?status=pending&limit=5", E2.token);
     expect(res.statusCode).toBe(200);
-    const pg = await postgrest(E2.token, "redemption_request?select=*&status=eq.pending&order=created_at.desc,id.asc&limit=5");
-    const { rows: n } = await admin.query<{ n: number }>("select count(*)::int as n from public.redemption_request where status = 'pending'");
-    expect(res.json().data).toEqual({ redemptions: pg, total: n[0]!.n, limit: 5, offset: 0 });
+    const pg = (await postgrest(
+      E2.token,
+      "redemption_request?select=*&status=eq.pending&order=created_at.desc,id.asc&limit=5",
+    )) as Record<string, unknown>[];
+    const { rows: n } = await admin.query<{ n: number }>(
+      "select count(*)::int as n from public.redemption_request where status = 'pending'",
+    );
+    const data = res.json().data as { redemptions: Record<string, unknown>[]; total: number; limit: number; offset: number };
+    expect({ total: data.total, limit: data.limit, offset: data.offset }).toEqual({ total: n[0]!.n, limit: 5, offset: 0 });
+    expect(data.redemptions.map((r) => r["id"])).toEqual(pg.map((r) => r["id"]));
+    data.redemptions.forEach((r, i) => expect(r).toMatchObject(pg[i]!));
     expect((await call("GET", "/v1/admin/redemptions?status=bogus", E2.token)).statusCode).toBe(400);
+  });
+
+  it("admin queue rows carry the payee's legal name, KRA PIN, KYC status and the full current destination", async () => {
+    const res = await call("GET", "/v1/admin/redemptions?status=pending&limit=200", E2.token);
+    const mine = (res.json().data.redemptions as Record<string, unknown>[]).filter((r) => r["member_id"] === m.memberId);
+    expect(mine).toHaveLength(2);
+    expect(mine[0]).toMatchObject({
+      legal_name: "Test Payee",
+      kyc_status: "verified",
+      destination_current: true,
+      destination: expect.objectContaining({ method: "mpesa", version: 1, phone: expect.stringMatching(/^2547[0-9]{8}$/) }),
+    });
+    expect(mine[0]!["kra_pin"]).toMatch(/^A[0-9]{9}[A-Z]$/);
   });
 
   it("non-admins get the unknown-route 404, field for field", async () => {
     const unknown = await call("GET", "/v1/no-such-route", m.token);
     for (const [method, url, body] of [
       ["GET", "/v1/admin/redemptions", undefined],
-      ["POST", `/v1/redemptions/${randomUUID()}/decision`, { status: "paid" }],
+      ["POST", `/v1/redemptions/${randomUUID()}/decision`, { status: "processing" }],
     ] as const) {
       const res = await call(method, url, m.token, body);
       expect(res.statusCode, url).toBe(404);
@@ -396,26 +448,45 @@ describe("POST /v1/redemptions/:id/decision (maker-checker)", () => {
     await fund(m.memberId, 5000);
   });
   const newRequest = async (who: Who, amount = 500): Promise<string> => {
-    const res = await redeem(who.token, { request_amount: amount, payout_details: MPESA });
+    const res = await redeem(who.token, { request_amount: amount });
     expect(res.statusCode).toBe(201);
     return res.json().data.request_id as string;
   };
 
-  it("pending → processing → paid by the checker; a repeat or late rejection is 409", async () => {
+  it("pending → processing (the approval) → paid with a reference; a repeat or late rejection is 409", async () => {
     const id = await newRequest(m);
     const p = await decide(E2.token, id, "processing");
     expect(p.statusCode).toBe(200);
     expect(p.json().data).toEqual({ success: true, request_id: id, status: "processing", decided_by: E2.memberId });
     expect((await decide(E2.token, id, "processing")).statusCode).toBe(409);
-    const paid = await decide(E2.token, id, "paid", "MPESA ref QX12");
+    const reference = ref();
+    const paid = await decide(E2.token, id, "paid", "Sent by M-Pesa", reference.toLowerCase());
     expect(paid.statusCode).toBe(200);
-    const { rows: r } = await admin.query("select status, decided_by, decided_reason from public.redemption_request where id = $1", [id]);
-    expect(r[0]).toEqual({ status: "paid", decided_by: E2.memberId, decided_reason: "MPESA ref QX12" });
+    expect(paid.json().data).toMatchObject({ status: "paid", payment_reference: reference });
+    const { rows: r } = await admin.query(
+      "select status, decided_by, decided_reason, approved_by, payment_reference from public.redemption_request where id = $1",
+      [id],
+    );
+    expect(r[0]).toEqual({
+      status: "paid",
+      decided_by: E2.memberId,
+      decided_reason: "Sent by M-Pesa",
+      approved_by: E2.memberId,
+      payment_reference: reference,
+    });
     for (const s of ["paid", "rejected", "processing"]) {
       const res = await decide(E2.token, id, s);
       expect(res.statusCode, s).toBe(409);
       expect(res.json().error.code).toBe("conflict");
     }
+  });
+
+  it("pending → paid in one step is refused (409): the approval comes first", async () => {
+    const id = await newRequest(m);
+    const res = await decide(E2.token, id, "paid");
+    expect(res.statusCode).toBe(409);
+    const { rows: r } = await admin.query("select status, approved_by from public.redemption_request where id = $1", [id]);
+    expect(r[0]).toEqual({ status: "pending", approved_by: null });
   });
 
   it("rejection refunds: the points return to the balance (§5.4)", async () => {
@@ -437,34 +508,45 @@ describe("POST /v1/redemptions/:id/decision (maker-checker)", () => {
     }
     const { rows: r } = await admin.query("select status, decided_by from public.redemption_request where id = $1", [id]);
     expect(r[0]).toEqual({ status: "pending", decided_by: null });
-    // Same rule through PostgREST (the RPC itself refuses, 42501).
+    // PostgREST cannot reach the RPC at all (gateway-only guard, 42501).
     const direct = await fetch(`${testEnv().SUPABASE_URL}/rest/v1/rpc/process_redemption_request`, {
       method: "POST",
       headers: { apikey: ANON_KEY, authorization: `Bearer ${E1.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ p_request_id: id, p_status: "paid" }),
+      body: JSON.stringify({ p_request_id: id, p_status: "processing" }),
     });
     expect(direct.status).toBe(403);
     expect(((await direct.json()) as { code: string }).code).toBe("42501");
+    expect((await decide(E2.token, id, "processing")).statusCode).toBe(200);
     expect((await decide(E2.token, id, "paid")).statusCode).toBe(200);
   });
 
   it("two concurrent decisions on one request → exactly one 200, the other 409", async () => {
     const id = await newRequest(m);
+    expect((await decide(E2.token, id, "processing")).statusCode).toBe(200);
     const res = await Promise.all([decide(E2.token, id, "paid"), decide(E1.token, id, "rejected")]);
     expect(res.map((r) => r.statusCode).sort()).toEqual([200, 409]);
     const { rows: r } = await admin.query("select status from public.redemption_request where id = $1", [id]);
     expect(["paid", "rejected"]).toContain(r[0]!.status);
   });
 
-  it("unknown id 404, malformed id / bad status / unknown key 400", async () => {
-    expect((await decide(E2.token, randomUUID(), "paid")).statusCode).toBe(404);
-    const bad = await call("POST", "/v1/redemptions/not-a-uuid/decision", E2.token, { status: "paid" });
+  it("unknown id 404; malformed id, bad status, unknown key, missing or misplaced reference 400", async () => {
+    expect((await decide(E2.token, randomUUID(), "processing")).statusCode).toBe(404);
+    const bad = await call("POST", "/v1/redemptions/not-a-uuid/decision", E2.token, { status: "processing" });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().error.issues[0].path).toBe("params.id");
     const id = await newRequest(m);
+    const url = `/v1/redemptions/${id}/decision`;
     expect((await decide(E2.token, id, "pending")).statusCode).toBe(400);
-    expect((await call("POST", `/v1/redemptions/${id}/decision`, E2.token, { status: "paid", decided_by: E1.memberId })).statusCode).toBe(400);
-    expect((await call("POST", `/v1/redemptions/${id}/decision`, E2.token, { status: "paid", reason: "x".repeat(1001) })).statusCode).toBe(400);
+    expect((await call("POST", url, E2.token, { status: "processing", decided_by: E1.memberId })).statusCode).toBe(400);
+    expect((await call("POST", url, E2.token, { status: "rejected", reason: "x".repeat(1001) })).statusCode).toBe(400);
+    const noRef = await call("POST", url, E2.token, { status: "paid" });
+    expect(noRef.statusCode).toBe(400);
+    expect(noRef.json().error.issues[0].path).toBe("body.payment_reference");
+    const refOnProcessing = await call("POST", url, E2.token, { status: "processing", payment_reference: ref() });
+    expect(refOnProcessing.statusCode).toBe(400);
+    expect(refOnProcessing.json().error.issues[0].path).toBe("body.payment_reference");
+    const { rows: r } = await admin.query("select status from public.redemption_request where id = $1", [id]);
+    expect(r[0]!.status).toBe("pending");
   });
 });
 
@@ -488,24 +570,24 @@ describe("property: the gate and the display agree after random request/decision
         if (roll < 0.15) {
           await fund(m.memberId, 200 + Math.floor(rand() * 800));
         } else if (roll < 0.6 || open.length === 0) {
-          const amount = Number((450 + rand() * 1000).toFixed(2));
-          const res = await redeem(m.token, { request_amount: amount, payout_details: MPESA });
+          const res = await redeem(m.token, { request_amount: Math.round(450 + rand() * 1000) });
           expect([201, 422], `seed ${seed} step ${step}`).toContain(res.statusCode);
         } else {
           const target = open[Math.floor(rand() * open.length)]!;
-          const next = target.status === "pending" ? (["processing", "paid", "rejected"] as const)[Math.floor(rand() * 3)]! : rand() < 0.5 ? "paid" : "rejected";
+          const next =
+            target.status === "pending" ? (rand() < 0.6 ? "processing" : "rejected") : rand() < 0.6 ? "paid" : "rejected";
           expect((await decide(E2.token, target.id, next)).statusCode, `seed ${seed} step ${step}`).toBe(200);
         }
         const display = await liquid(m.token);
         expect(display, `seed ${seed} step ${step}`).toBe(await oracle(m.memberId));
         expect(display).toBeGreaterThanOrEqual(0);
       }
-      // The gate refuses one hundredth more than the display shows, and accepts exactly it.
+      // The gate refuses one unit more than the display shows, and accepts exactly it.
       const display = await liquid(m.token);
-      const over = await redeem(m.token, { request_amount: Number((display + 0.01).toFixed(2)), payout_details: MPESA });
+      const over = await redeem(m.token, { request_amount: display + 1 });
       expect(over.statusCode).toBe(422);
       if (display >= 500) {
-        const exact = await redeem(m.token, { request_amount: display, payout_details: MPESA });
+        const exact = await redeem(m.token, { request_amount: display });
         expect(exact.statusCode).toBe(201);
         expect(await liquid(m.token)).toBe(0);
       }
@@ -543,7 +625,18 @@ describe("database surface", () => {
 
   it("OpenAPI documents access levels, buckets and the required Idempotency-Key", async () => {
     const doc = (await call("GET", "/v1/openapi.json")).json() as {
-      paths: Record<string, Record<string, { "x-access": string; "x-rate-limit-buckets": string[]; "x-idempotency-key"?: string; parameters: { name: string; in: string; required: boolean }[] }>>;
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            "x-access": string;
+            "x-rate-limit-buckets": string[];
+            "x-idempotency-key"?: string;
+            parameters: { name: string; in: string; required: boolean }[];
+          }
+        >
+      >;
     };
     const post = doc.paths["/v1/redemptions"]!["post"]!;
     expect(post["x-access"]).toBe("active");

@@ -173,3 +173,69 @@ export function invitationEmail(inviter: string, joinUrl: string): { subject: st
   ].join("\n");
   return { subject: "You're invited to the Network Tree", html, text };
 }
+
+/**
+ * Security notice after a payout destination change (migration
+ * 20261118000000). Carries only the masked destination and the time payouts
+ * resume, never the full number.
+ */
+export function payoutDestinationChangedEmail(input: {
+  name: string;
+  method: "mpesa" | "bank";
+  hint: string;
+  changedAt: Date;
+  availableAt: Date;
+  appUrl: string;
+}): { subject: string; html: string; text: string } {
+  const fmt = (d: Date) =>
+    new Intl.DateTimeFormat("en-KE", { timeZone: "Africa/Nairobi", dateStyle: "medium", timeStyle: "short" }).format(d) +
+    " EAT";
+  const method = input.method === "mpesa" ? "M-Pesa number" : "bank account";
+  const name = escapeHtml(input.name);
+  const hint = escapeHtml(input.hint);
+  const url = escapeHtml(input.appUrl);
+  const subject = "Your payout destination was changed";
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#f6f7f9;font-family:Arial,Helvetica,sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f7f9;padding:24px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;padding:32px;border:1px solid #e5e7eb;">
+            <tr>
+              <td>
+                <h1 style="margin:0 0 12px;font-size:20px;color:#111827;">${subject}</h1>
+                <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">Hello ${name},</p>
+                <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
+                  Your Network Tree payouts now go to the ${method} <strong>${hint}</strong>
+                  (changed ${escapeHtml(fmt(input.changedAt))}).
+                </p>
+                <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
+                  For your protection, payouts are on hold until ${escapeHtml(fmt(input.availableAt))}.
+                </p>
+                <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#b91c1c;">
+                  If you did not make this change, sign in, change your password and contact an administrator straight away.
+                </p>
+                <p style="margin:0;font-size:12px;line-height:1.6;color:#6b7280;word-break:break-all;">${url}</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+  const text = [
+    subject,
+    "",
+    `Hello ${input.name},`,
+    "",
+    `Your Network Tree payouts now go to the ${method} ${input.hint} (changed ${fmt(input.changedAt)}).`,
+    `For your protection, payouts are on hold until ${fmt(input.availableAt)}.`,
+    "",
+    "If you did not make this change, sign in, change your password and contact an administrator straight away.",
+    "",
+    input.appUrl,
+  ].join("\n");
+  return { subject, html, text };
+}

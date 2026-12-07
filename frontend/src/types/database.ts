@@ -230,7 +230,19 @@ export type Database = {
           decided_at: string | null;
           decided_by: string | null;
           decided_reason: string | null;
+          /** `{}` on new rows; legacy rows (before 20261118000000) hold the old payout details. */
           metadata: Json;
+          // Payout snapshot (20261118000000); all NULL on legacy rows.
+          destination_method: "mpesa" | "bank" | null;
+          destination_hint: string | null;
+          destination_version: number | null;
+          gross_amount: number | null;
+          tax_rate: number | null;
+          tax_withheld: number | null;
+          net_amount: number | null;
+          approved_by: string | null;
+          approved_at: string | null;
+          payment_reference: string | null;
         };
         Insert: {
           id?: string;
@@ -252,6 +264,109 @@ export type Database = {
           decided_by?: string | null;
           decided_reason?: string | null;
         };
+        Relationships: [];
+      };
+      member_payout_profile: {
+        Row: {
+          member_id: string;
+          legal_name: string;
+          kra_pin: string;
+          kyc_status: "pending" | "verified" | "rejected";
+          kyc_decided_by: string | null;
+          kyc_decided_at: string | null;
+          kyc_note: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        // Written only through set_payout_profile / verify_payout_profile.
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [];
+      };
+      payout_destination: {
+        Row: {
+          member_id: string;
+          method: "mpesa" | "bank";
+          phone: string | null;
+          bank_name: string | null;
+          account_number: string | null;
+          account_name: string | null;
+          version: number;
+          changed_at: string;
+          created_at: string;
+        };
+        // Written only through set_payout_destination.
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [];
+      };
+      payout_tax_record: {
+        Row: {
+          request_id: string;
+          member_id: string;
+          legal_name: string;
+          kra_pin: string;
+          currency: string;
+          gross_amount: number;
+          tax_rate: number;
+          tax_withheld: number;
+          net_amount: number;
+          destination_method: "mpesa" | "bank";
+          destination_hint: string;
+          payment_reference: string;
+          approved_by: string;
+          approved_at: string;
+          paid_by: string;
+          paid_at: string;
+        };
+        // Written by process_redemption_request (paid); immutable, 7-year retention.
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
+        Relationships: [];
+      };
+      payout_attempt: {
+        // Stage 2 (20261119000000): one IntaSend send of a processing request.
+        Row: {
+          id: string;
+          request_id: string;
+          attempt_no: number;
+          provider: "intasend";
+          channel: "MPESA-B2C" | "PESALINK";
+          bank_code: string | null;
+          amount: number;
+          currency: string;
+          idempotency_key: string;
+          destination_version: number;
+          destination_hint: string;
+          legal_name: string;
+          kra_pin: string;
+          dispatched_by: string;
+          status:
+            "queued" | "sending" | "sent" | "succeeded" | "failed" | "unknown";
+          name_check: "match" | "mismatch" | "unverified" | null;
+          validated_name: string | null;
+          tracking_id: string | null;
+          file_id: string | null;
+          transaction_id: string | null;
+          batch_status_code: string | null;
+          tx_status_code: string | null;
+          status_description: string | null;
+          provider_reference: string | null;
+          provider_account_name: string | null;
+          charge: number | null;
+          payment_reference: string | null;
+          failure_reason: string | null;
+          last_checked_at: string | null;
+          settled_at: string | null;
+          resolved_by: string | null;
+          resolved_at: string | null;
+          resolution_note: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        // Written only by dispatch_payout, resolve_payout_attempt and the worker; admin SELECT only.
+        Insert: Record<string, never>;
+        Update: Record<string, never>;
         Relationships: [];
       };
       status_history: {
@@ -721,7 +836,28 @@ export type Database = {
         Args: {
           request_amount: number;
           currency_code?: string | null;
-          payout_details?: Json | null;
+        };
+        Returns: Json;
+      };
+      set_payout_profile: {
+        Args: { p_legal_name: string; p_kra_pin: string };
+        Returns: Json;
+      };
+      set_payout_destination: {
+        Args: {
+          p_method: string;
+          p_phone?: string | null;
+          p_bank_name?: string | null;
+          p_account_number?: string | null;
+          p_account_name?: string | null;
+        };
+        Returns: Json;
+      };
+      verify_payout_profile: {
+        Args: {
+          p_member_id: string;
+          p_decision: string;
+          p_note?: string | null;
         };
         Returns: Json;
       };
@@ -742,6 +878,20 @@ export type Database = {
           p_request_id: string;
           p_status: string;
           p_reason?: string | null;
+          p_payment_reference?: string | null;
+        };
+        Returns: Json;
+      };
+      dispatch_payout: {
+        Args: { p_request_id: string; p_bank_code?: string | null };
+        Returns: Json;
+      };
+      resolve_payout_attempt: {
+        Args: {
+          p_attempt_id: string;
+          p_outcome: string;
+          p_payment_reference?: string | null;
+          p_note: string;
         };
         Returns: Json;
       };
@@ -775,3 +925,21 @@ export type Database = {
     };
   };
 };
+
+/** member_consent row (20261120000000): one immutable row per policy decision. */
+export interface MemberConsent {
+  id: number;
+  member_id: string;
+  policy:
+    | "terms"
+    | "privacy"
+    | "reward_rules"
+    | "acceptable_use"
+    | "age_18"
+    | "invitation_notice"
+    | "marketing_email";
+  version: string;
+  accepted: boolean;
+  source: "signup" | "invitation";
+  recorded_at: string;
+}

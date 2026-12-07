@@ -17,7 +17,7 @@ const statements: Record<string, ReturnType<typeof sql>> = {
   // 42501: authenticated has no grant on rule_config.
   forbidden: sql`select * from public.rule_config`,
   // 22023 raised by the RPC with a user-facing message.
-  rpc_message: sql`select public.request_redemption(-1, null, null)`,
+  rpc_message: sql`select public.request_redemption(-1, null)`,
   // 22012 is unmapped → generic 500.
   unmapped: sql`select 1 / 0`,
   // 22P02 (invalid uuid text) → 422 generic.

@@ -1,10 +1,9 @@
 // frontend/src/components/redeem/RedeemStandingPanel.tsx
 //
-// Phase 2 "Redeem Standing" module. All numbers come from the server
-// (my_rewards liquid columns + rule_config cash_redemption); the client only
-// previews the conversion and calls the request_redemption() RPC via the
-// shared RedeemModal (payout details included). No client side ledger math,
-// ever.
+// "Cash out" module. All numbers come from the server (my_rewards liquid
+// columns + rule_config cash_redemption); the client only previews the
+// conversion and calls request_redemption() via the shared RedeemModal, which
+// pays to the destination saved on Settings. No client side ledger math, ever.
 
 import { useState } from "react";
 import { BanknoteIcon, Clock, Wallet } from "lucide-react";
@@ -28,8 +27,15 @@ type CashRedemptionRule = {
 };
 
 export function RedeemStandingPanel() {
-  const { totalAccrued, pointsDeducted, liquidStanding, isLoading, error } =
-    useLiquidStanding();
+  const {
+    totalAccrued,
+    pointsDeducted,
+    liquidStanding,
+    maturingBalance,
+    nextMaturity,
+    isLoading,
+    error,
+  } = useLiquidStanding();
   const { data: rules } = useActiveRules();
   const { data: redemptions, isLoading: redemptionsLoading } =
     useMyRedemptions();
@@ -41,6 +47,9 @@ export function RedeemStandingPanel() {
   const minPoints = cash?.min_points ?? 0;
   const currencyDefault = rules ? rules["currency_default"] : null;
   const currency = typeof currencyDefault === "string" ? currencyDefault : "—";
+  const maturity = rules?.["reward_maturity"] as
+    { business_days?: number } | undefined;
+  const maturityDays = maturity?.business_days ?? 10;
 
   const statusBadgeVariant = (s: string) =>
     s === "paid"
@@ -57,11 +66,11 @@ export function RedeemStandingPanel() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Wallet className="h-4 w-4 text-primary" />
-            Redeem Standing
+            Cash out
           </CardTitle>
           <CardDescription>
-            Convert your liquid standing points into {currency} payouts. Payouts
-            are reviewed by an administrator before the deduction is final.
+            Convert your available reward points into {currency} payouts. A
+            second administrator approves each payout before it is sent.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -84,7 +93,7 @@ export function RedeemStandingPanel() {
                 </div>
                 <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                   <p className="text-xs text-muted-foreground">
-                    Liquid standing
+                    Available to cash out
                   </p>
                   <p className="text-xl font-semibold tabular-nums text-primary">
                     {Math.round(liquidStanding).toLocaleString()}
@@ -92,11 +101,33 @@ export function RedeemStandingPanel() {
                 </div>
               </div>
 
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <p>
+                  New reward points mature {maturityDays} Nairobi business days
+                  after the value event is confirmed; only matured points can be
+                  cashed out.{" "}
+                  {maturingBalance > 0 ? (
+                    <>
+                      <span className="font-medium tabular-nums">
+                        {Math.round(maturingBalance).toLocaleString()}
+                      </span>{" "}
+                      points are still maturing
+                      {nextMaturity &&
+                        `; the next become available ${new Date(nextMaturity).toLocaleString()}`}
+                      .
+                    </>
+                  ) : (
+                    "None of your points are waiting right now."
+                  )}
+                </p>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">
                   Conversion rate:{" "}
                   {conversionRate !== null
-                    ? `1 pt = ${conversionRate} ${currency}`
+                    ? `1 point = ${conversionRate} ${currency}`
                     : "unconfigured (contact an administrator)"}
                 </p>
                 <Button onClick={() => setOpen(true)}>
@@ -123,8 +154,10 @@ export function RedeemStandingPanel() {
                     <span className="flex items-center gap-2 tabular-nums">
                       <Clock className="h-3 w-3 text-muted-foreground" />
                       {new Date(r.created_at).toLocaleDateString()} ·{" "}
-                      {r.points_deducted.toLocaleString()} pts →{" "}
-                      {r.fiat_value.toLocaleString()} {r.currency}
+                      {r.points_deducted.toLocaleString()} points →{" "}
+                      {(r.net_amount ?? r.fiat_value).toLocaleString()}{" "}
+                      {r.currency}
+                      {r.destination_hint ? ` · ${r.destination_hint}` : ""}
                     </span>
                     <Badge
                       variant="outline"

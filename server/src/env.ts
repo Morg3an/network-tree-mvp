@@ -53,6 +53,33 @@ export const timeZone = z
     }
   }, "must be an IANA time zone such as Africa/Nairobi");
 
+/**
+ * IntaSend API base (…/api/v1). https only, except a local stand-in. The
+ * production refusal of the sandbox host is checked by the callers' schemas.
+ */
+export const intasendBaseUrl = z
+  .url()
+  .default("https://sandbox.intasend.com/api/v1")
+  .superRefine((value, ctx) => {
+    const url = new URL(value);
+    const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+    if (url.protocol !== "https:" && !local) {
+      ctx.addIssue({ code: "custom", message: "must use https (http only for localhost)" });
+    }
+    if (url.username || url.password || url.search || url.hash) {
+      ctx.addIssue({ code: "custom", message: "must be a bare base URL" });
+    }
+  });
+
+/** True for IntaSend's sandbox host (refused in production). */
+export const isIntasendSandbox = (value: string) => {
+  try {
+    return new URL(value).hostname.startsWith("sandbox.");
+  } catch {
+    return false;
+  }
+};
+
 const csv = z
   .string()
   .default("")
@@ -120,6 +147,49 @@ const EnvSchema = z.object({
     .trim()
     .optional()
     .transform((v) => v || undefined), // empty (`INVITE_SEAL_PUBLIC_KEY=`) = unset
+
+  /**
+   * Payouts stage 2. `intasend` → POST /v1/redemptions/:id/dispatch queues an
+   * IntaSend send (the worker sends it); `disabled` → that route answers 503
+   * and payouts stay manual. Must match the worker's PAYOUT_DISPATCH.
+   */
+  PAYOUT_DISPATCH: z.enum(["disabled", "intasend"]).default("disabled"),
+  /** Bank list for PesaLink sends (GET /v1/admin/payout-banks; no key needed). */
+  INTASEND_BASE_URL: intasendBaseUrl,
+  /**
+   * The Challenge string of the IntaSend dashboard webhook (≥ 32 chars). It
+   * authenticates deliveries to POST /v1/webhooks/intasend, which only queue
+   * a status query. Unset → that route answers 503.
+   */
+  INTASEND_WEBHOOK_CHALLENGE: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => v || undefined)
+    .pipe(z.string().min(32, "must be at least 32 characters (openssl rand -hex 24)").optional()),
+  /**
+   * Breach check for new passwords (join, POST /v1/password-check): `hibp`
+   * queries the Have I Been Pwned range API (k-anonymity, fails open);
+   * `disabled` keeps only the length and common-password rules.
+   */
+  PASSWORD_BREACH_CHECK: z.enum(["hibp", "disabled"]).default("hibp"),
+  HIBP_RANGE_URL: z
+    .url()
+    .default("https://api.pwnedpasswords.com/range/")
+    .superRefine((value, ctx) => {
+      const url = new URL(value);
+      const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+      if (url.protocol !== "https:" && !local) {
+        ctx.addIssue({ code: "custom", message: "must use https (http only for localhost)" });
+      }
+      if (!value.endsWith("/") || url.username || url.password || url.search || url.hash) {
+        ctx.addIssue({ code: "custom", message: "must be a bare base URL ending in /" });
+      }
+    }),
+}).superRefine((env, ctx) => {
+  if (env.NODE_ENV === "production" && env.PAYOUT_DISPATCH === "intasend" && isIntasendSandbox(env.INTASEND_BASE_URL)) {
+    ctx.addIssue({ code: "custom", path: ["INTASEND_BASE_URL"], message: "is the sandbox host; production needs the live API" });
+  }
 });
 
 export type Env = Omit<z.infer<typeof EnvSchema>, "JWT_ISSUER" | "INVITE_SEAL_PUBLIC_KEY"> & {

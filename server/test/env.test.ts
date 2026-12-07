@@ -42,4 +42,15 @@ describe("loadEnv", () => {
     expect(message).toMatch(/SUPABASE_URL/);
     expect(message).not.toMatch(/s3cret/);
   });
+  it("IntaSend: the webhook challenge needs 32+ chars; production refuses the sandbox host", () => {
+    expect(loadEnv(base).PAYOUT_DISPATCH).toBe("disabled");
+    expect(loadEnv({ ...base, INTASEND_WEBHOOK_CHALLENGE: "  " }).INTASEND_WEBHOOK_CHALLENGE).toBeUndefined();
+    expect(() => loadEnv({ ...base, INTASEND_WEBHOOK_CHALLENGE: "x".repeat(31) })).toThrow(
+      /INTASEND_WEBHOOK_CHALLENGE: must be at least 32/,
+    );
+    expect(() => loadEnv({ ...base, INTASEND_BASE_URL: "http://intasend.example.com/api/v1" })).toThrow(/INTASEND_BASE_URL/);
+    const prod = { ...base, NODE_ENV: "production", REDIS_URL: "rediss://127.0.0.1:6380", PAYOUT_DISPATCH: "intasend" };
+    expect(() => loadEnv(prod)).toThrow(/INTASEND_BASE_URL: is the sandbox host/);
+    expect(loadEnv({ ...prod, INTASEND_BASE_URL: "https://payment.intasend.com/api/v1" }).PAYOUT_DISPATCH).toBe("intasend");
+  });
 });

@@ -273,7 +273,7 @@ function MemberRow({ member }: { member: Member }) {
     const note = askReason(`Note for reactivating ${name} (min 10 chars):`);
     if (!note) return;
     const reinstateShares = window.confirm(
-      `Reinstate the shares voided by ${name}'s latest suspension? OK = reinstate, Cancel = leave them voided.`,
+      `Reinstate the reward points voided by ${name}'s latest suspension? OK = reinstate, Cancel = leave them voided.`,
     );
     reactivate.mutate({ memberId: member.id, note, reinstateShares });
   };

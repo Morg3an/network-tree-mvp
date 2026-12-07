@@ -1,6 +1,6 @@
 // frontend/src/routes/auth.tsx
 
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Mail, Network, Loader2, CheckCircle2, KeyRound } from "lucide-react";
 import { z } from "zod";
@@ -87,13 +87,26 @@ function AuthPage() {
     }
 
     setMagicSending(true);
+    // shouldCreateUser: false → GoTrue sends a link only to an existing
+    // account; an unknown address goes through /signup with consent.
     const { error } = await supabase.auth.signInWithOtp({
       email: parsed.data,
-      options: { emailRedirectTo: `${window.location.origin}/auth` },
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth`,
+        shouldCreateUser: false,
+      },
     });
     setMagicSending(false);
 
     if (error) {
+      if (
+        (error as { code?: string }).code === "otp_disabled" ||
+        /signups not allowed|user not found/i.test(error.message)
+      ) {
+        toast.info("No account uses this e-mail yet. Create one to continue.");
+        navigate({ to: "/signup", search: { email: parsed.data } });
+        return;
+      }
       toast.error(error.message);
       return;
     }
@@ -259,6 +272,20 @@ function AuthPage() {
                   )}
                 </TabsContent>
               </Tabs>
+
+              <p className="mt-4 text-center text-sm text-muted-foreground">
+                New to Network Tree?{" "}
+                <Link
+                  to="/signup"
+                  className="font-medium text-primary underline underline-offset-2"
+                >
+                  Create an account
+                </Link>
+                {" · "}
+                <Link to="/policies" className="underline underline-offset-2">
+                  Policies
+                </Link>
+              </p>
 
               {DEV_TOOLS_ENABLED && <DemoQuickLogins />}
             </>

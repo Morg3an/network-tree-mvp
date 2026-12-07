@@ -20,9 +20,11 @@ import { Route as JoinRouteImport } from './routes/join'
 import { Route as MembersRouteImport } from './routes/members'
 import { Route as MyNetworkRouteImport } from './routes/my-network'
 import { Route as NetworkGraphRouteImport } from './routes/network-graph'
+import { Route as PoliciesRouteImport } from './routes/policies'
 import { Route as ProposeEventRouteImport } from './routes/propose-event'
 import { Route as RewardsRouteImport } from './routes/rewards'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SignupRouteImport } from './routes/signup'
 import { Route as ValueEventsRouteImport } from './routes/value-events'
 
 const IndexRoute = IndexRouteImport.update({
@@ -80,6 +82,11 @@ const NetworkGraphRoute = NetworkGraphRouteImport.update({
   path: '/network-graph',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PoliciesRoute = PoliciesRouteImport.update({
+  id: '/policies',
+  path: '/policies',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProposeEventRoute = ProposeEventRouteImport.update({
   id: '/propose-event',
   path: '/propose-event',
@@ -93,6 +100,11 @@ const RewardsRoute = RewardsRouteImport.update({
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignupRoute = SignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ValueEventsRoute = ValueEventsRouteImport.update({
@@ -113,9 +125,11 @@ export interface FileRoutesByFullPath {
   '/members': typeof MembersRoute
   '/my-network': typeof MyNetworkRoute
   '/network-graph': typeof NetworkGraphRoute
+  '/policies': typeof PoliciesRoute
   '/propose-event': typeof ProposeEventRoute
   '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
+  '/signup': typeof SignupRoute
   '/value-events': typeof ValueEventsRoute
 }
 export interface FileRoutesByTo {
@@ -130,9 +144,11 @@ export interface FileRoutesByTo {
   '/members': typeof MembersRoute
   '/my-network': typeof MyNetworkRoute
   '/network-graph': typeof NetworkGraphRoute
+  '/policies': typeof PoliciesRoute
   '/propose-event': typeof ProposeEventRoute
   '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
+  '/signup': typeof SignupRoute
   '/value-events': typeof ValueEventsRoute
 }
 export interface FileRoutesById {
@@ -148,9 +164,11 @@ export interface FileRoutesById {
   '/members': typeof MembersRoute
   '/my-network': typeof MyNetworkRoute
   '/network-graph': typeof NetworkGraphRoute
+  '/policies': typeof PoliciesRoute
   '/propose-event': typeof ProposeEventRoute
   '/rewards': typeof RewardsRoute
   '/settings': typeof SettingsRoute
+  '/signup': typeof SignupRoute
   '/value-events': typeof ValueEventsRoute
 }
 export interface FileRouteTypes {
@@ -167,9 +185,11 @@ export interface FileRouteTypes {
     | '/members'
     | '/my-network'
     | '/network-graph'
+    | '/policies'
     | '/propose-event'
     | '/rewards'
     | '/settings'
+    | '/signup'
     | '/value-events'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -184,9 +204,11 @@ export interface FileRouteTypes {
     | '/members'
     | '/my-network'
     | '/network-graph'
+    | '/policies'
     | '/propose-event'
     | '/rewards'
     | '/settings'
+    | '/signup'
     | '/value-events'
   id:
     | '__root__'
@@ -201,9 +223,11 @@ export interface FileRouteTypes {
     | '/members'
     | '/my-network'
     | '/network-graph'
+    | '/policies'
     | '/propose-event'
     | '/rewards'
     | '/settings'
+    | '/signup'
     | '/value-events'
   fileRoutesById: FileRoutesById
 }
@@ -219,9 +243,11 @@ export interface RootRouteChildren {
   MembersRoute: typeof MembersRoute
   MyNetworkRoute: typeof MyNetworkRoute
   NetworkGraphRoute: typeof NetworkGraphRoute
+  PoliciesRoute: typeof PoliciesRoute
   ProposeEventRoute: typeof ProposeEventRoute
   RewardsRoute: typeof RewardsRoute
   SettingsRoute: typeof SettingsRoute
+  SignupRoute: typeof SignupRoute
   ValueEventsRoute: typeof ValueEventsRoute
 }
 
@@ -304,6 +330,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof NetworkGraphRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/policies': {
+      id: '/policies'
+      path: '/policies'
+      fullPath: '/policies'
+      preLoaderRoute: typeof PoliciesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/propose-event': {
       id: '/propose-event'
       path: '/propose-event'
@@ -323,6 +356,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signup': {
+      id: '/signup'
+      path: '/signup'
+      fullPath: '/signup'
+      preLoaderRoute: typeof SignupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/value-events': {
@@ -347,9 +387,11 @@ const rootRouteChildren: RootRouteChildren = {
   MembersRoute: MembersRoute,
   MyNetworkRoute: MyNetworkRoute,
   NetworkGraphRoute: NetworkGraphRoute,
+  PoliciesRoute: PoliciesRoute,
   ProposeEventRoute: ProposeEventRoute,
   RewardsRoute: RewardsRoute,
   SettingsRoute: SettingsRoute,
+  SignupRoute: SignupRoute,
   ValueEventsRoute: ValueEventsRoute,
 }
 export const routeTree = rootRouteImport

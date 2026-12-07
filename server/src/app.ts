@@ -6,6 +6,7 @@ import { authenticateV1, createAuthenticator, type Authenticator } from "./plugi
 import { registerErrorHandling } from "./plugins/errors.js";
 import { registerCorsAndHeaders } from "./plugins/cors.js";
 import { registerAudit } from "./plugins/audit.js";
+import { createPasswordPolicy } from "./security/password.js";
 import { applyBuckets, type RateLimiter } from "./plugins/rate-limit.js";
 import { buildOpenApi } from "./http/openapi.js";
 import { routeDocs } from "./http/route.js";
@@ -16,6 +17,8 @@ import { ledgerRoutes } from "./modules/ledger/routes.js";
 import { membersRoutes } from "./modules/members/routes.js";
 import { opportunitiesRoutes } from "./modules/opportunities/routes.js";
 import { redemptionsRoutes } from "./modules/redemptions/routes.js";
+import { payoutsRoutes } from "./modules/payouts/routes.js";
+import { payoutDispatchRoutes } from "./modules/payout-dispatch/routes.js";
 import { webhooksRoutes } from "./modules/webhooks/routes.js";
 import type { ReplayStore } from "./modules/webhooks/replay.js";
 
@@ -100,8 +103,11 @@ export async function buildApp({ env, pools, limiter, replay, now, auth, extraRo
   await opportunitiesRoutes(app, { pools });
   await ledgerRoutes(app, { pools });
   await redemptionsRoutes(app, { pools });
+  await payoutsRoutes(app, { pools });
+  await payoutDispatchRoutes(app, { env, pools });
   await groupsRoutes(app, { pools });
-  await invitationsRoutes(app, { env, pools, authenticator });
+  const passwordCheck = createPasswordPolicy({ mode: env.PASSWORD_BREACH_CHECK, rangeUrl: env.HIBP_RANGE_URL });
+  await invitationsRoutes(app, { env, pools, authenticator, passwordCheck });
   await webhooksRoutes(app, { env, pools, replay, ...(now ? { now } : {}) });
   if (extraRoutes) await extraRoutes(app);
 

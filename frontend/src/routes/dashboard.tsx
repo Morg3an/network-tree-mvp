@@ -100,6 +100,23 @@ function Overview() {
         )}
       </div>
 
+      {status === "pending" && (
+        <div className="flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+          <div className="space-y-1">
+            <p className="font-medium">
+              Your account has been created and is awaiting administrator review
+              for activation.
+            </p>
+            <p className="text-muted-foreground">
+              You can look around now. Submitting opportunities, inviting
+              members and requesting payouts unlock once an administrator
+              activates your account.
+            </p>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/10 p-4 text-sm text-destructive">
           <ShieldAlert className="h-4 w-4" />

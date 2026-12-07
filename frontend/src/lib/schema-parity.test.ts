@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { mockSupabase } from "./mock-supabase-client";
 import { mockStore, SEED_USERS } from "./mock-data-engine";
+import { POLICY_VERSION } from "./policies";
 
 /* -------------------------------------------------------------------------- */
 /* 1. Live schema: columns per table, derived from the migration SQL           */
@@ -206,7 +207,6 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
   const redemptionRpc = await mockSupabase.rpc("request_redemption", {
     request_amount: 1000,
     currency_code: null,
-    payout_details: { method: "mpesa", phone: "+254 700 000 000" },
   });
   const redemptionError = (redemptionRpc as { error: unknown }).error;
   expect(
@@ -214,6 +214,64 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
     "request_redemption RPC failed while building the mock shape",
   ).toBeNull();
   shapes["redemption_request"] = await shapeFromSelect("redemption_request");
+
+  // Payout tables (migration 20261118000000): the Partner's seeded profile and
+  // destination, then a second admin approves and pays the request above so
+  // the admin-only tax record has a row.
+  shapes["member_payout_profile"] = await shapeFromSelect(
+    "member_payout_profile",
+  );
+  shapes["payout_destination"] = await shapeFromSelect("payout_destination");
+  const requestId = (redemptionRpc as { data: { request_id: string } }).data
+    .request_id;
+  mockStore.setCurrentUser(TEST_AS_ADMIN ?? null);
+  for (const [status, ref] of [
+    ["processing", null],
+    ["paid", "PARITY0001"],
+  ] as const) {
+    const decision = await mockSupabase.rpc("process_redemption_request", {
+      p_request_id: requestId,
+      p_status: status,
+      p_reason: null,
+      p_payment_reference: ref,
+    });
+    expect(
+      (decision as { error: unknown }).error,
+      `process_redemption_request(${status}) failed while building the mock shape`,
+    ).toBeNull();
+  }
+  shapes["payout_tax_record"] = await shapeFromSelect("payout_tax_record");
+  mockStore.setCurrentUser(partnerSeed);
+
+  // Stage 2 (migration 20261119000000): a second request, approved, then
+  // sent through the mock IntaSend so the admin-only attempt table has a row.
+  const second = await mockSupabase.rpc("request_redemption", {
+    request_amount: 1000,
+    currency_code: null,
+  });
+  expect((second as { error: unknown }).error).toBeNull();
+  const secondId = (second as { data: { request_id: string } }).data.request_id;
+  mockStore.setCurrentUser(TEST_AS_ADMIN ?? null);
+  for (const [fn, args] of [
+    [
+      "process_redemption_request",
+      {
+        p_request_id: secondId,
+        p_status: "processing",
+        p_reason: null,
+        p_payment_reference: null,
+      },
+    ],
+    ["dispatch_payout", { p_request_id: secondId, p_bank_code: null }],
+  ] as const) {
+    const res = await mockSupabase.rpc(fn, args);
+    expect(
+      (res as { error: unknown }).error,
+      `${fn} failed while building the mock shape`,
+    ).toBeNull();
+  }
+  shapes["payout_attempt"] = await shapeFromSelect("payout_attempt");
+  mockStore.setCurrentUser(partnerSeed);
 
   // Phase 1b tables (migration 20261102000000): the catalogue plus a live
   // join request so the membership projection has rows to derive from.
@@ -238,6 +296,33 @@ async function mockProjectionShapes(): Promise<Record<string, string[]>> {
     "create_invitation RPC failed while building the mock shape",
   ).toBeNull();
   shapes["invitation"] = await shapeFromSelect("invitation");
+
+  // member_consent (20261120000000): a mock signup records the rows.
+  const signup = await mockSupabase.auth.signUp({
+    email: "parity-consent@example.io",
+    password: "parity-guard-passphrase",
+    options: {
+      data: {
+        signup: {
+          policy_version: POLICY_VERSION,
+          full_name: "Parity Consent",
+          accepted: {
+            terms: true,
+            privacy: true,
+            reward_rules: true,
+            acceptable_use: true,
+            age_18: true,
+          },
+          marketing_email: false,
+        },
+      },
+    },
+  });
+  expect(
+    signup.error,
+    "mock signUp failed while building the mock shape",
+  ).toBeNull();
+  shapes["member_consent"] = await shapeFromSelect("member_consent");
   return shapes;
 }
 
@@ -258,6 +343,11 @@ const TRACKED_TABLES = [
   "invitation",
   "group",
   "group_membership",
+  "member_payout_profile",
+  "payout_destination",
+  "payout_tax_record",
+  "payout_attempt",
+  "member_consent",
   "rule_config",
 ] as const;
 

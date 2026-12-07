@@ -6,6 +6,8 @@ import { createLogger } from "./jobs/log.js";
 import { createWorker } from "./jobs/runner.js";
 import { createMailpitTransport, createResendTransport, parseFrom } from "./email/transport.js";
 import type { EmailContext } from "./jobs/invitation-email.js";
+import { createIntasendClient } from "./integrations/intasend/client.js";
+import type { PayoutContext } from "./jobs/payout-dispatch.js";
 
 /**
  * Outbox worker: a separate process from the gateway (`node dist/worker.js`).
@@ -39,11 +41,23 @@ if (env.EMAIL_TRANSPORT !== "disabled" && env.inviteSealKey && env.APP_BASE_URL)
   };
 }
 
+let payout: PayoutContext | undefined;
+if (env.PAYOUT_DISPATCH === "intasend" && env.INTASEND_SECRET_KEY) {
+  payout = {
+    client: createIntasendClient({
+      baseUrl: env.INTASEND_BASE_URL,
+      secretKey: env.INTASEND_SECRET_KEY,
+      timeoutMs: env.INTASEND_TIMEOUT_MS,
+    }),
+  };
+}
+
 const worker = createWorker(
   {
     pool,
     log,
     email,
+    payout,
     writebackDisabled: env.ERPNEXT_WRITEBACK_DISABLED,
     erp: createErpnextClient(
       {
@@ -79,11 +93,18 @@ process.once("SIGTERM", () => shutdown("SIGTERM"));
 process.once("SIGINT", () => shutdown("SIGINT"));
 
 log.info(
-  { erpnext: new URL(env.ERPNEXT_URL).host, reconcile_sec: env.RECONCILE_INTERVAL_SEC, writeback: !env.ERPNEXT_WRITEBACK_DISABLED, email: env.EMAIL_TRANSPORT },
+  {
+    erpnext: new URL(env.ERPNEXT_URL).host,
+    reconcile_sec: env.RECONCILE_INTERVAL_SEC,
+    writeback: !env.ERPNEXT_WRITEBACK_DISABLED,
+    email: env.EMAIL_TRANSPORT,
+    payouts: payout ? new URL(env.INTASEND_BASE_URL).host : "disabled",
+  },
   "worker started",
 );
 
 let nextReconcile = env.RECONCILE_INTERVAL_SEC > 0 ? Date.now() : Number.POSITIVE_INFINITY;
+let nextPayoutPoll = payout ? Date.now() : Number.POSITIVE_INFINITY;
 while (!stopping) {
   try {
     const r = await worker.tick();
@@ -92,6 +113,11 @@ while (!stopping) {
       nextReconcile = Date.now() + env.RECONCILE_INTERVAL_SEC * 1000;
       const rec = await worker.reconcile();
       if (rec.scanned > 0 || rec.initialized) log.info({ ...rec }, "reconciliation pass");
+    }
+    if (Date.now() >= nextPayoutPoll) {
+      nextPayoutPoll = Date.now() + env.PAYOUT_POLL_SEC * 1000;
+      const due = await worker.pollPayouts(env.PAYOUT_POLL_SEC);
+      if (due > 0) log.info({ due }, "payout status queries queued");
     }
   } catch (err) {
     log.error({ error: err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 300) : "unknown" }, "worker loop error");
