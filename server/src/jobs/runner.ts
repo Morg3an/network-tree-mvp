@@ -3,6 +3,7 @@ import { createOpportunity, LockBusyError, PermanentJobError, pushStanding, type
 import { EmailError } from "../email/transport.js";
 import { sendInvitationEmail } from "./invitation-email.js";
 import { sendPayoutDestinationEmail } from "./payout-email.js";
+import { sendGroupEventEmail } from "./group-event-email.js";
 import { reconcileConvertedOpportunities, type ReconcileResult } from "./reconcile.js";
 import { checkPayout, DeferJobError, dispatchPayout } from "./payout-dispatch.js";
 import { IntasendError } from "../integrations/intasend/client.js";
@@ -26,7 +27,7 @@ interface ClaimedJob {
 
 /** Kinds that talk to ERPNext: not claimed while the circuit is open. */
 export const CRM_KINDS = ["crm.create_opportunity", "crm.push_standing"] as const;
-export const EMAIL_KINDS = ["email.invitation", "email.payout_destination_changed"] as const;
+export const EMAIL_KINDS = ["email.invitation", "email.payout_destination_changed", "email.group_event"] as const;
 /** Claimed only when PAYOUT_DISPATCH=intasend (ctx.payout set). */
 export const PAYOUT_KINDS = ["payout.dispatch", "payout.check"] as const;
 
@@ -77,6 +78,13 @@ export function createWorker(ctx: JobContext, opts: WorkerOptions) {
         sendInvitationEmail({ ...ctx, email }, String(j.payload["invitation_id"] ?? ""), j.sealed_secret),
       "email.payout_destination_changed": (j: ClaimedJob) =>
         sendPayoutDestinationEmail({ ...ctx, email }, String(j.payload["member_id"] ?? ""), Number(j.payload["version"])),
+      "email.group_event": (j: ClaimedJob) =>
+        sendGroupEventEmail(
+          { ...ctx, email },
+          String(j.payload["event_id"] ?? ""),
+          String(j.payload["member_id"] ?? ""),
+          String(j.payload["kind"] ?? ""),
+        ),
     }),
     ...(payout && {
       "payout.dispatch": (j: ClaimedJob) => dispatchPayout({ ...ctx, payout }, String(j.payload["attempt_id"] ?? "")),

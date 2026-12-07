@@ -3,7 +3,12 @@
 // Mock Supabase Client that implements the exact interface used across TanStack hooks
 // and routes, backed by the in-memory MockDataEngine.
 
-import { mockStore, type MockUser } from "./mock-data-engine";
+import {
+  mockStore,
+  type GroupEventInput,
+  type GroupRulesInput,
+  type MockUser,
+} from "./mock-data-engine";
 import type { ConsentProfile } from "./policies";
 
 type AuthListener = (event: string, session: MockSession | null) => void;
@@ -19,6 +24,47 @@ interface MockSession {
     created_at: string;
     user_metadata: Record<string, unknown>;
     app_metadata: Record<string, unknown>;
+  };
+}
+
+type RpcArgs = Record<string, unknown> | undefined;
+
+/** create_group / update_group named arguments → the mock's input. */
+function groupRules(args: RpcArgs): GroupRulesInput {
+  return {
+    name: args?.["p_name"] as string,
+    description: (args?.["p_description"] as string | null | undefined) ?? null,
+    admin_only: (args?.["p_admin_only"] as boolean | undefined) ?? false,
+    min_standing_score:
+      (args?.["p_min_standing_score"] as number | null | undefined) ?? null,
+    join_policy:
+      (args?.["p_join_policy"] as GroupRulesInput["join_policy"] | undefined) ??
+      "request",
+    capacity: (args?.["p_capacity"] as number | null | undefined) ?? null,
+    visibility:
+      (args?.["p_visibility"] as GroupRulesInput["visibility"] | undefined) ??
+      "listed",
+    posting_policy:
+      (args?.["p_posting_policy"] as
+        GroupRulesInput["posting_policy"] | undefined) ?? "members",
+    conduct_text:
+      (args?.["p_conduct_text"] as string | null | undefined) ?? null,
+  };
+}
+
+/** create_group_event / update_group_event named arguments. */
+function eventInput(args: RpcArgs): GroupEventInput {
+  return {
+    title: args?.["p_title"] as string,
+    description: (args?.["p_description"] as string | null | undefined) ?? null,
+    starts_at: args?.["p_starts_at"] as string,
+    ends_at: args?.["p_ends_at"] as string,
+    location_kind: args?.[
+      "p_location_kind"
+    ] as GroupEventInput["location_kind"],
+    location: (args?.["p_location"] as string | null | undefined) ?? null,
+    meeting_url: (args?.["p_meeting_url"] as string | null | undefined) ?? null,
+    capacity: (args?.["p_capacity"] as number | null | undefined) ?? null,
   };
 }
 
@@ -229,6 +275,13 @@ class MockQueryBuilder {
           admin_only: g.admin_only,
           min_standing_score: g.min_standing_score,
           created_at: g.created_at,
+          archived_at: g.archived_at,
+          join_policy: g.join_policy,
+          capacity: g.capacity,
+          visibility: g.visibility,
+          posting_policy: g.posting_policy,
+          conduct_text: g.conduct_text,
+          conduct_version: g.conduct_version,
         }));
         break;
 
@@ -246,6 +299,9 @@ class MockQueryBuilder {
             decided_at: m.decided_at,
             decided_by: m.decided_by,
             decided_reason: m.decided_reason,
+            role: m.role,
+            conduct_version_accepted: m.conduct_version_accepted,
+            invited_by: m.invited_by,
           }));
         break;
 
@@ -672,7 +728,11 @@ export class MockSupabaseClient {
 
         case "request_to_join_group":
           return {
-            data: mockStore.requestToJoinGroup(args?.["p_group_id"] as string),
+            data: mockStore.requestToJoinGroup(
+              args?.["p_group_id"] as string,
+              (args?.["p_conduct_version"] as number | null | undefined) ??
+                null,
+            ),
             error: null,
           };
 
@@ -680,11 +740,176 @@ export class MockSupabaseClient {
           return {
             data: mockStore.decideGroupMembership(
               args?.["p_membership_id"] as string,
-              args?.["p_action"] as "approve" | "reject",
+              args?.["p_action"] as "approve" | "reject" | "remove",
               args?.["p_reason"] as string | undefined,
             ),
             error: null,
           };
+
+        case "create_group":
+          return { data: mockStore.createGroup(groupRules(args)), error: null };
+
+        case "update_group":
+          return {
+            data: mockStore.updateGroup(args?.["p_group_id"] as string, {
+              ...groupRules(args),
+              archived: args?.["p_archived"] as boolean,
+            }),
+            error: null,
+          };
+
+        case "leave_group":
+          return {
+            data: mockStore.leaveGroup(args?.["p_group_id"] as string),
+            error: null,
+          };
+
+        case "get_group_roster":
+          return {
+            data: mockStore.getGroupRoster(args?.["p_group_id"] as string),
+            error: null,
+          };
+
+        case "invite_to_group":
+          return {
+            data: mockStore.inviteToGroup(
+              args?.["p_group_id"] as string,
+              args?.["p_email"] as string,
+            ),
+            error: null,
+          };
+
+        case "set_group_lead":
+          return {
+            data: mockStore.setGroupLead(
+              args?.["p_membership_id"] as string,
+              args?.["p_lead"] as boolean,
+            ),
+            error: null,
+          };
+
+        case "create_group_event":
+          return {
+            data: mockStore.createGroupEvent(
+              args?.["p_group_id"] as string,
+              eventInput(args),
+            ),
+            error: null,
+          };
+
+        case "update_group_event":
+          return {
+            data: mockStore.updateGroupEvent(
+              args?.["p_event_id"] as string,
+              eventInput(args),
+            ),
+            error: null,
+          };
+
+        case "publish_group_event":
+          return {
+            data: mockStore.publishGroupEvent(args?.["p_event_id"] as string),
+            error: null,
+          };
+
+        case "cancel_group_event":
+          return {
+            data: mockStore.cancelGroupEvent(
+              args?.["p_event_id"] as string,
+              args?.["p_reason"] as string,
+            ),
+            error: null,
+          };
+
+        case "rsvp_group_event":
+          return {
+            data: mockStore.rsvpGroupEvent(
+              args?.["p_event_id"] as string,
+              args?.["p_response"] as "going" | "maybe" | "declined",
+            ),
+            error: null,
+          };
+
+        case "set_group_event_attendance":
+          return {
+            data: mockStore.setGroupEventAttendance(
+              args?.["p_event_id"] as string,
+              args?.["p_member_id"] as string,
+              args?.["p_attended"] as boolean,
+            ),
+            error: null,
+          };
+
+        case "get_group_events":
+          return {
+            data: mockStore.getGroupEvents(args?.["p_group_id"] as string),
+            error: null,
+          };
+
+        case "get_group_event_rsvps":
+          return {
+            data: mockStore.getGroupEventRsvps(args?.["p_event_id"] as string),
+            error: null,
+          };
+
+        case "post_group_message":
+          return {
+            data: mockStore.postGroupMessage(
+              args?.["p_group_id"] as string,
+              args?.["p_body"] as string,
+            ),
+            error: null,
+          };
+
+        case "edit_group_message":
+          return {
+            data: mockStore.editGroupMessage(
+              args?.["p_message_id"] as string,
+              args?.["p_body"] as string,
+            ),
+            error: null,
+          };
+
+        case "delete_group_message":
+          return {
+            data: mockStore.deleteGroupMessage(
+              args?.["p_message_id"] as string,
+            ),
+            error: null,
+          };
+
+        case "report_group_message":
+          return {
+            data: mockStore.reportGroupMessage(
+              args?.["p_message_id"] as string,
+              args?.["p_reason"] as string,
+            ),
+            error: null,
+          };
+
+        case "moderate_group_message":
+          return {
+            data: mockStore.moderateGroupMessage(
+              args?.["p_message_id"] as string,
+              args?.["p_action"] as
+                "hide" | "unhide" | "pin" | "unpin" | "dismiss_reports",
+              (args?.["p_reason"] as string | null | undefined) ?? null,
+            ),
+            error: null,
+          };
+
+        case "get_group_messages":
+          return {
+            data: mockStore.getGroupMessages(
+              args?.["p_group_id"] as string,
+              (args?.["p_before"] as string | null | undefined) ?? null,
+              (args?.["p_limit"] as number | null | undefined) ?? null,
+            ),
+            error: null,
+          };
+
+        case "get_group_message_reports":
+          return { data: mockStore.getGroupMessageReports(), error: null };
 
         case "request_redemption":
           return {

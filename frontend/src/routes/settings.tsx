@@ -3,7 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { requireAuth } from "@/lib/route-guards";
 import { AppShell } from "@/components/layout/AppShell";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,9 +20,6 @@ import {
   BadgeCheck,
   ScrollText,
   SlidersHorizontal,
-  Users,
-  Plus,
-  Trash2,
 } from "lucide-react";
 import {
   useActiveRules,
@@ -176,173 +179,12 @@ function SettingsPage() {
         </CardContent>
       </Card>
 
-      {/* Consolidated configuration (UX audit): rule editing AND practice
-          groups live in /settings — no separate admin settings tab. */}
+      {/* Rule editing lives here; groups are managed on /groups. */}
       {member?.status === "active" && <PayoutSettingsCard />}
 
       {isAdmin && <AdminRulesEditor rules={rules} />}
       {isAdmin && <AdminPayoutControls rules={rules} />}
-      {isAdmin && <PracticeGroupsEditor rules={rules} />}
     </div>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/*  Admin: practice groups editor (rule_config key: practice_groups)          */
-/* -------------------------------------------------------------------------- */
-
-interface GroupDraft {
-  name: string;
-  benefit: string;
-  minScore: string;
-}
-
-function PracticeGroupsEditor({
-  rules,
-}: {
-  rules: Record<string, unknown> | null | undefined;
-}) {
-  const existing = Array.isArray(rules?.["practice_groups"])
-    ? (rules!["practice_groups"] as unknown[])
-    : [];
-
-  const [drafts, setDrafts] = useState<GroupDraft[]>(
-    existing.map((entry) => {
-      const group = entry as Record<string, unknown>;
-      return {
-        name: String(group.name ?? ""),
-        benefit: String(group.benefit ?? ""),
-        minScore:
-          group.minimum_own_score == null
-            ? ""
-            : String(Number(group.minimum_own_score)),
-      };
-    }),
-  );
-
-  const updateRule = useUpdateRuleConfig();
-
-  const setDraft = (index: number, patch: Partial<GroupDraft>) =>
-    setDrafts((list) =>
-      list.map((draft, i) => (i === index ? { ...draft, ...patch } : draft)),
-    );
-
-  const saveGroups = () => {
-    const value = drafts
-      .filter((draft) => draft.name.trim() !== "")
-      .map((draft) => ({
-        name: draft.name.trim().slice(0, 100),
-        benefit: draft.benefit.trim().slice(0, 250),
-        minimum_own_score:
-          draft.minScore.trim() === "" ||
-          !Number.isFinite(Number(draft.minScore))
-            ? null
-            : Math.max(0, Number(draft.minScore)),
-      }));
-    updateRule.mutate({ key: "practice_groups", value });
-  };
-
-  const dirty =
-    JSON.stringify(existing) !==
-    JSON.stringify(
-      drafts
-        .filter((draft) => draft.name.trim() !== "")
-        .map((draft) => ({
-          name: draft.name.trim().slice(0, 100),
-          benefit: draft.benefit.trim().slice(0, 250),
-          minimum_own_score:
-            draft.minScore.trim() === "" ||
-            !Number.isFinite(Number(draft.minScore))
-              ? null
-              : Math.max(0, Number(draft.minScore)),
-        })),
-    );
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Users className="h-4 w-4 text-primary" />
-          Practice groups
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4 text-sm">
-        <p className="text-xs text-muted-foreground">
-          Published to the Groups page for all partners. Leave the standing bar
-          empty for an open group.
-        </p>
-
-        {drafts.map((draft, index) => (
-          <div key={index} className="space-y-2 rounded-md border p-3">
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1 space-y-2">
-                <Input
-                  placeholder="Group name"
-                  value={draft.name}
-                  onChange={(e) => setDraft(index, { name: e.target.value })}
-                  maxLength={100}
-                />
-                <Input
-                  placeholder="What members gain (benefit)"
-                  value={draft.benefit}
-                  onChange={(e) => setDraft(index, { benefit: e.target.value })}
-                  maxLength={250}
-                />
-                <div className="flex items-center gap-2">
-                  <Input
-                    className="w-40"
-                    type="number"
-                    min={0}
-                    placeholder="Standing bar (optional)"
-                    value={draft.minScore}
-                    onChange={(e) =>
-                      setDraft(index, { minScore: e.target.value })
-                    }
-                  />
-                  <span className="text-xs text-muted-foreground">pts</span>
-                </div>
-              </div>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Remove group ${draft.name || index + 1}`}
-                onClick={() =>
-                  setDrafts((list) => list.filter((_, i) => i !== index))
-                }
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-        ))}
-
-        <div className="flex items-center justify-between">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              setDrafts((list) => [
-                ...list,
-                { name: "", benefit: "", minScore: "" },
-              ])
-            }
-          >
-            <Plus className="h-4 w-4" /> Add group
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={saveGroups}
-            disabled={updateRule.isPending || !dirty}
-          >
-            {updateRule.isPending && (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            )}
-            Publish groups
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
   );
 }
 
@@ -493,19 +335,27 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <SlidersHorizontal className="h-4 w-4 text-primary" />
-          Network rules (rule_config)
+          Network rules
         </CardTitle>
+        <CardDescription>
+          How reward points are earned and cashed out. Every save replaces the
+          whole rule and takes effect for the next event or request; points
+          already minted and requests already made keep the values they were
+          created with.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6 text-sm">
         <RuleRow
           label="Default currency"
-          hint="Applied when a webhook or payout omits a currency."
+          hint="The currency of payouts and the currency recorded for a won deal when the CRM sends none. Members can only request payouts in this currency. Change it only before any payout exists."
         >
-          <div className="flex gap-2">
-            <Input
-              className="h-8 w-28"
+          <div className="flex items-end gap-2">
+            <LabeledInput
+              id="rule-currency"
+              label="Currency code"
+              className="w-28"
               value={currency}
-              onChange={(e) => setCurrency(e.target.value)}
+              onChange={setCurrency}
             />
             <Button
               size="sm"
@@ -525,21 +375,25 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
         </RuleRow>
 
         <RuleRow
-          label="L1 / L2 reward percentages"
-          hint="Parts of a confirmed event's value paid to the direct backer and to their backer."
+          label="Reward split (level 1 / level 2)"
+          hint="When two people sign off a won deal, this share of its value is minted as reward points. Level 1 goes to the member who backs the person who brought the deal (or, when co-referrers were named, is split between them); level 2 goes to that member's own backer. The two together may not exceed 100 %; the rest is not paid out."
         >
-          <div className="flex gap-2">
-            <Input
-              className="h-8 w-20"
+          <div className="flex flex-wrap items-end gap-2">
+            <LabeledInput
+              id="rule-l1"
+              label="Level 1 (%)"
+              className="w-24"
               type="number"
               value={l1}
-              onChange={(e) => setL1(e.target.value)}
+              onChange={setL1}
             />
-            <Input
-              className="h-8 w-20"
+            <LabeledInput
+              id="rule-l2"
+              label="Level 2 (%)"
+              className="w-24"
               type="number"
               value={l2}
-              onChange={(e) => setL2(e.target.value)}
+              onChange={setL2}
             />
             <Button
               size="sm"
@@ -559,31 +413,32 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
 
         <RuleRow
           label="Score decay"
-          hint="Per-period decay fraction; vouches defer decay for the grace window."
+          hint="Planned: how much standing an inactive member would lose per period, and how long a skill vouch would hold that off. These values are stored and validated, but nothing applies them yet: no member's standing changes because of this rule today."
         >
-          <div className="flex gap-2">
-            <Input
-              className="h-8 w-20"
+          <div className="flex flex-wrap items-end gap-2">
+            <LabeledInput
+              id="rule-decay-pct"
+              label="Decay per period (%)"
+              className="w-32"
               type="number"
-              title="% decay per period"
               value={decayPct}
-              onChange={(e) => setDecayPct(e.target.value)}
+              onChange={setDecayPct}
             />
-            <Input
-              className="h-8 w-24"
+            <LabeledInput
+              id="rule-decay-period"
+              label="Period (days)"
+              className="w-28"
               type="number"
-              title="period (days)"
-              placeholder="days"
               value={decayPeriod}
-              onChange={(e) => setDecayPeriod(e.target.value)}
+              onChange={setDecayPeriod}
             />
-            <Input
-              className="h-8 w-32"
+            <LabeledInput
+              id="rule-vouch-grace"
+              label="Vouch grace (days)"
+              className="w-32"
               type="number"
-              title="vouch grace (days)"
-              placeholder="vouch days"
               value={vouchGrace}
-              onChange={(e) => setVouchGrace(e.target.value)}
+              onChange={setVouchGrace}
             />
             <Button
               size="sm"
@@ -604,21 +459,24 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
 
         <RuleRow
           label="Cash redemption"
-          hint="Conversion rate and minimum redeemable points."
+          hint="The conversion rate is how much of the payout currency one reward point is worth; a request's points times the rate must come to a whole amount. The minimum is the fewest points a member may cash out in one request (empty means no minimum)."
         >
-          <div className="flex gap-2">
-            <Input
-              className="h-8 w-24"
+          <div className="flex flex-wrap items-end gap-2">
+            <LabeledInput
+              id="rule-conversion"
+              label="Currency per point"
+              className="w-28"
               type="number"
               value={conversion}
-              onChange={(e) => setConversion(e.target.value)}
+              onChange={setConversion}
             />
-            <Input
-              className="h-8 w-28"
+            <LabeledInput
+              id="rule-min-points"
+              label="Minimum points"
+              className="w-28"
               type="number"
-              placeholder="min pts"
               value={minPoints}
-              onChange={(e) => setMinPoints(e.target.value)}
+              onChange={setMinPoints}
             />
             <Button
               size="sm"
@@ -636,6 +494,37 @@ function AdminRulesForm({ rules }: { rules: Record<string, unknown> }) {
         </RuleRow>
       </CardContent>
     </Card>
+  );
+}
+
+function LabeledInput({
+  id,
+  label,
+  className,
+  type,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  className: string;
+  type?: "number";
+  value: RuleValue;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <Input
+        id={id}
+        className={`h-8 ${className}`}
+        {...(type ? { type } : {})}
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
   );
 }
 

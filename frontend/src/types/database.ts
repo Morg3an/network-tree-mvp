@@ -118,17 +118,41 @@ export interface Group {
   admin_only: boolean;
   min_standing_score: number | null;
   created_at: string;
+  /** Set while the group takes no new members (20261203000000). */
+  archived_at: string | null;
+  /** Rules (20261204000000). */
+  join_policy: "open" | "request" | "invite";
+  capacity: number | null;
+  visibility: "listed" | "unlisted";
+  posting_policy: "members" | "leads";
+  conduct_text: string | null;
+  conduct_version: number;
 }
 
 export interface GroupMembership {
   id: string;
   group_id: string;
   member_id: string;
-  status: "pending" | "active" | "rejected" | string;
+  status: "pending" | "invited" | "active" | "rejected" | "left" | "removed";
   created_at: string;
   decided_at: string | null;
   decided_by: string | null;
   decided_reason: string | null;
+  role: "member" | "lead";
+  conduct_version_accepted: number | null;
+  invited_by: string | null;
+}
+
+/** create_group_event / update_group_event arguments (20261205000000). */
+export interface GroupEventArgs {
+  p_title: string;
+  p_description: string | null;
+  p_starts_at: string;
+  p_ends_at: string;
+  p_location_kind: "in_person" | "online";
+  p_location: string | null;
+  p_meeting_url: string | null;
+  p_capacity: number | null;
 }
 
 export interface ConfirmValueEventRpcResult {
@@ -862,15 +886,129 @@ export type Database = {
         Returns: Json;
       };
       request_to_join_group: {
-        Args: { p_group_id: string };
+        Args: { p_group_id: string; p_conduct_version?: number | null };
         Returns: Json;
       };
       decide_group_membership: {
         Args: {
           p_membership_id: string;
-          p_action: "approve" | "reject";
+          p_action: "approve" | "reject" | "remove";
           p_reason?: string | null;
         };
+        Returns: Json;
+      };
+      create_group: {
+        Args: {
+          p_name: string;
+          p_description?: string | null;
+          p_admin_only?: boolean;
+          p_min_standing_score?: number | null;
+          p_join_policy?: string;
+          p_capacity?: number | null;
+          p_visibility?: string;
+          p_posting_policy?: string;
+          p_conduct_text?: string | null;
+        };
+        Returns: Json;
+      };
+      update_group: {
+        Args: {
+          p_group_id: string;
+          p_name: string;
+          p_description: string | null;
+          p_admin_only: boolean;
+          p_min_standing_score: number | null;
+          p_archived: boolean;
+          p_join_policy: string;
+          p_capacity: number | null;
+          p_visibility: string;
+          p_posting_policy: string;
+          p_conduct_text: string | null;
+        };
+        Returns: Json;
+      };
+      invite_to_group: {
+        Args: { p_group_id: string; p_email: string };
+        Returns: Json;
+      };
+      set_group_lead: {
+        Args: { p_membership_id: string; p_lead: boolean };
+        Returns: Json;
+      };
+      create_group_event: {
+        Args: GroupEventArgs & { p_group_id: string };
+        Returns: Json;
+      };
+      update_group_event: {
+        Args: GroupEventArgs & { p_event_id: string };
+        Returns: Json;
+      };
+      publish_group_event: {
+        Args: { p_event_id: string };
+        Returns: Json;
+      };
+      cancel_group_event: {
+        Args: { p_event_id: string; p_reason: string };
+        Returns: Json;
+      };
+      rsvp_group_event: {
+        Args: { p_event_id: string; p_response: string };
+        Returns: Json;
+      };
+      set_group_event_attendance: {
+        Args: { p_event_id: string; p_member_id: string; p_attended: boolean };
+        Returns: Json;
+      };
+      get_group_events: {
+        Args: { p_group_id: string };
+        Returns: Json;
+      };
+      get_group_event_rsvps: {
+        Args: { p_event_id: string };
+        Returns: Json;
+      };
+      post_group_message: {
+        Args: { p_group_id: string; p_body: string };
+        Returns: Json;
+      };
+      edit_group_message: {
+        Args: { p_message_id: string; p_body: string };
+        Returns: Json;
+      };
+      delete_group_message: {
+        Args: { p_message_id: string };
+        Returns: Json;
+      };
+      report_group_message: {
+        Args: { p_message_id: string; p_reason: string };
+        Returns: Json;
+      };
+      moderate_group_message: {
+        Args: {
+          p_message_id: string;
+          p_action: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      get_group_messages: {
+        Args: {
+          p_group_id: string;
+          p_before?: string | null;
+          p_limit?: number | null;
+        };
+        Returns: Json;
+      };
+      get_group_message_reports: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      leave_group: {
+        Args: { p_group_id: string };
+        Returns: Json;
+      };
+      get_group_roster: {
+        Args: { p_group_id: string };
         Returns: Json;
       };
       process_redemption_request: {

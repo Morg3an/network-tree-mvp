@@ -39,73 +39,23 @@ This file describes the system **as it is in the working tree**. The code, the m
 
 Two JS packages in one repo: the frontend (`frontend/`, Vite/Bun) and the gateway (`server/`, Node 22, Bun-managed). The root is not a package: never add a root `package.json`.
 
-```
-.
-├── server/                        ← Node gateway (Fastify + Drizzle + zod + Redis), §6
-│   ├── bun.lock / bunfig.toml     ← own lockfile + the same supply-chain guards as frontend/
-│   ├── .env.example               ← tracked template (local-only values; CI boots the gateway from it)
-│   ├── README.md                  ← operator notes (role passwords, local run)
-│   ├── src/env.ts                 ← gateway zod env; refuses forbidden DB users, wildcard CORS, private seal keys
-│   ├── src/worker-env.ts          ← worker zod env
-│   ├── src/server.ts              ← entry: env → role posture checks → Redis → listen
-│   ├── src/worker.ts              ← outbox worker entry (separate process: node dist/worker.js)
-│   ├── src/app.ts                 ← hook pipeline + route registration (testable, no listen)
-│   ├── src/db/{pools,context}.ts  ← login-role pools, assertRolePosture(), withUser()/withAnon()/withIngest()
-│   ├── src/plugins/               ← access, audit, auth (JWT), cors (+ security headers), errors, idempotency, rate-limit
-│   ├── src/http/{route,openapi}.ts← defineRoute() registry + OpenAPI 3.1 generator
-│   ├── src/modules/               ← auth, members (routes, actions, schemas), opportunities, webhooks, ledger,
-│   │                                 invitations, redemptions, payouts, payout-dispatch, groups
-│   ├── src/jobs/                  ← runner (claim/settle), handlers, invitation-email, payout-email, payout-dispatch, reconcile, log
-│   ├── src/integrations/erpnext/  ← Frappe REST client: timeouts, retries, circuit breaker
-│   ├── src/integrations/intasend/ ← IntaSend send-money client (payouts stage 2)
-│   ├── src/crypto/seal.ts         ← RSA-OAEP seal/unseal of invitation tokens
-│   ├── src/email/transport.ts     ← Mailpit / Resend transports
-│   └── test/                      ← vitest integration tests against the local stack (§6.8)
-│       ├── helpers.ts             ← owner-connection fixtures, real GoTrue logins
-│       ├── fake-frappe.ts         ← in-process Frappe REST stand-in for worker tests
-│       └── fake-intasend.ts       ← in-process IntaSend send-money stand-in
-├── frontend/                      ← TanStack Start app (own package)
-│   ├── AGENTS.md                  ← short frontend rules (tracked; this file stays the source of truth)
-│   ├── bun.lock / bunfig.toml     ← lockfile of record + supply-chain guards
-│   ├── vite.config.ts             ← @lovable.dev/vite-tanstack-config wrapper + stripMockEngine (§7.7)
-│   ├── nitro.config.ts            ← security headers + HSTS on every response, static files included (§7.5)
-│   ├── playwright.config.ts       ← e2e against a BUILT frontend (chromium, 1 worker)
-│   ├── e2e/                       ← Playwright specs + helpers.ts + own tsconfig.json (§7.8)
-│   └── src/
-│       ├── lib/supabase.ts        ← client entry: auth-only live proxy / mock switch (§7.2)
-│       ├── lib/api.ts             ← gateway client: gatewayEnabled(), gatewayRequest() (§7.3)
-│       ├── lib/reward-split.ts, reward-maturity.ts ← mock-only SQL ports (§7.8)
-│       ├── lib/policies.ts        ← draft policy texts, POLICY_VERSION, consent payload rules
-│       ├── lib/dev-tools.ts       ← DEV_TOOLS_ENABLED (dev server or VITE_USE_MOCK_DATA=true build)
-│       ├── lib/csp.ts             ← CSP builder (nonce + theme hash), base security headers (§7.5)
-│       ├── lib/theme-script.ts    ← the one inline script (theme bootstrap), allowed by sha256
-│       ├── lib/mock-data-engine.ts, lib/mock-supabase-client.ts ← in-memory Postgres/PostgREST simulator
-│       ├── lib/schema-parity.test.ts ← guard that keeps mock and live schema equal
-│       ├── lib/route-guards.ts    ← requireAuth / requireAdmin for beforeLoad
-│       ├── lib/error-capture.ts, lib/error-page.ts, server.ts ← SSR error recovery + security headers
-│       ├── types/database.ts      ← HAND-MAINTAINED DB types
-│       ├── hooks/use-*.ts         ← data hooks (React Query + zod)
-│       ├── routes/                ← file-based routing (§7.4)
-│       ├── components/{ui,layout,network,redeem,events,consent,dev}/
-│       └── context/MockSupabaseProvider.tsx ← mock persona provider
-├── supabase/
-│   ├── config.toml                ← project_id = "network-tree-mvp" (container names depend on it)
-│   ├── migrations/*.sql           ← the schema of record (§5.1)
-│   ├── fixtures/rewards_demo.sql  ← optional local demo rewards (run by hand, §5.5)
-│   └── seed.sql                   ← dev accounts, fixtures, dev role passwords (§5.5)
-├── .github/workflows/ci.yml       ← the only workflow and THE gate (§8.1)
-├── .env.example                   ← pointer to the per-package templates
-├── AGENTS.md / CLAUDE.md          ← agent context (tracked)
-├── .freebuff/                     ← another agent's local workspace (excluded via .git/info/exclude; leave it)
-└── RUNBOOK.md                     ← local ops notes: start/stop, Postman, tests (gitignored)
-```
+- `server/`: Node gateway (Fastify + Drizzle + zod + Redis, §6). Own `bun.lock`/`bunfig.toml` (same guards as `frontend/`); `.env.example` (tracked, local-only values; CI boots the gateway from it); `README.md` (operator notes).
+  - `src/env.ts` / `src/worker-env.ts`: zod env (refuses forbidden DB users, wildcard CORS, private seal keys). `src/server.ts`: env → role posture → Redis → listen. `src/worker.ts`: outbox worker (`node dist/worker.js`). `src/app.ts`: hook pipeline + routes (testable, no listen).
+  - `src/db/{pools,context}.ts`: login-role pools, `assertRolePosture()`, `withUser()/withAnon()/withIngest()`. `src/plugins/`: access, audit, auth (JWT), cors (+ headers), errors, idempotency, rate-limit. `src/http/{route,openapi}.ts`: `defineRoute()` + OpenAPI 3.1.
+  - `src/modules/`: auth, members, opportunities, webhooks, ledger, invitations, redemptions, payouts, payout-dispatch, groups (routes, events, chat). `src/jobs/`: runner, handlers, invitation-, payout- and group-event-email, payout-dispatch, reconcile, log. `src/integrations/{erpnext,intasend}/`: REST clients (timeouts, retries, circuit breaker). `src/crypto/seal.ts`: RSA-OAEP token seal. `src/email/transport.ts`: Mailpit / Resend.
+  - `test/`: vitest integration tests (§6.8); `helpers.ts` (owner fixtures, GoTrue logins), `fake-frappe.ts`, `fake-intasend.ts`.
+- `frontend/`: TanStack Start app. `AGENTS.md` (short rules; this file stays the source of truth), `bun.lock`/`bunfig.toml`, `vite.config.ts` (`@lovable.dev/vite-tanstack-config` + `stripMockEngine`, §7.7), `nitro.config.ts` (headers on every response, §7.5), `playwright.config.ts` + `e2e/` (§7.8).
+  - `src/lib/`: `supabase.ts` (auth-only proxy / mock switch, §7.2), `api.ts` (gateway client, §7.3), `reward-split.ts` + `reward-maturity.ts` (mock SQL ports), `policies.ts` (policy texts, `POLICY_VERSION`), `dev-tools.ts`, `csp.ts` + `theme-script.ts` (§7.5), `mock-data-engine.ts` + `mock-supabase-client.ts` (in-memory Postgres/PostgREST simulator), `schema-parity.test.ts`, `route-guards.ts`, `error-capture.ts` + `error-page.ts` (+ `src/server.ts`: SSR error recovery and headers).
+  - `src/types/database.ts` (hand-maintained), `src/hooks/use-*.ts`, `src/routes/` (§7.4), `src/components/{ui,layout,network,redeem,events,consent,groups,dev}/`, `src/context/MockSupabaseProvider.tsx`.
+- `supabase/`: `config.toml` (`project_id = "network-tree-mvp"`; container names depend on it), `migrations/*.sql` (schema of record, §5.1), `seed.sql` and `fixtures/rewards_demo.sql` (§5.5).
+- `.github/workflows/ci.yml` (the only workflow and THE gate, §8.1); `.env.example` (points to the per-package templates); `AGENTS.md` / `CLAUDE.md`; `.freebuff/` (another agent's workspace, excluded via `.git/info/exclude`: leave it); `RUNBOOK.md` (local ops, gitignored).
 
 There is no `supabase/functions/` directory and no Edge Function: never re-create them. `supabase/snippets/` (Studio scratch) is gitignored.
 
 **Doc governance (§1.1):** `.gitignore` §8 ignores `*.md` except `README.md`, `AGENTS.md` and `CLAUDE.md`, so this file, `frontend/AGENTS.md` and the root `CLAUDE.md` are tracked and reviewed like code. `RUNBOOK.md` and `PLAN.md` stay local.
 - Anything CI or another machine must know goes into a tracked file (this file, `server/README.md`, code comments, migration headers). Never put a secret, a hosted value or a real member's data in it.
 - `CLAUDE.md` imports this file with `@AGENTS.md` and adds Claude Code session rules. Facts about the system live here, not there.
-- **Update mandate:** after every module, SQL migration or gateway change, update this file (routes, invariants, grants, env vars, dev-vs-prod differences, verification commands) before reporting the work as done. Record the current contract, not history. `AGENTS.md` + `CLAUDE.md` together stay under 150,000 characters.
+- **Update mandate:** `CLAUDE.md` §1. Record the current contract, not history; `AGENTS.md` + `CLAUDE.md` stay under 150,000 characters.
 
 ## §2 TOOLCHAIN
 
@@ -115,43 +65,43 @@ Bun (1.4.x) is the only package manager and script runner. Never `npm`, `npx`, `
 
 ```bash
 cd frontend/
-bun install                 # bun.lock is the lockfile of record
-bun run dev                 # dev server → http://localhost:8080 (always mock-capable, no CSP)
-bun run build               # production build → .output/ (default Nitro preset: cloudflare)
-bun run build:dev           # development-mode build
-bun run lint                # eslint (prettier-integrated)
-bun run format              # prettier --write .
-bun run test                # vitest run (unit tests + schema-parity guard, §7.8)
-bun run test:e2e            # Playwright against .output (needs a NITRO_PRESET=node-server build, §7.8)
-bun run typecheck:e2e       # tsc -p e2e/tsconfig.json (0 errors)
-bunx playwright install chromium   # once per machine (revision pinned by @playwright/test)
+bun install  # bun.lock is the lockfile of record
+bun run dev  # dev server → http://localhost:8080 (always mock-capable, no CSP)
+bun run build  # production build → .output/ (default Nitro preset: cloudflare)
+bun run build:dev  # development-mode build
+bun run lint  # eslint (prettier-integrated)
+bun run format  # prettier --write .
+bun run test  # vitest run (unit tests + schema-parity guard, §7.8)
+bun run test:e2e  # Playwright against .output (needs a NITRO_PRESET=node-server build, §7.8)
+bun run typecheck:e2e  # tsc -p e2e/tsconfig.json (0 errors)
+bunx playwright install chromium  # once per machine (revision pinned by @playwright/test)
 bun add <pkg> / bun remove <pkg>
-bunx <bin>                  # one-off binaries
+bunx <bin>  # one-off binaries
 ```
 
 Rules:
 1. `bun.lock` is text (`saveTextLockfile = true` in `bunfig.toml`). Commit it with every dependency change.
 2. `minimumReleaseAge = 86400` in `bunfig.toml`: Bun refuses versions published less than 24 h ago. Never lower or remove it, never bypass it with `--no-save`-style flags.
 3. If a `package-lock.json` or `yarn.lock` appears: delete it, `rm -rf node_modules`, `bun install`.
-4. CI runs exactly these frontend commands (§8.1): `bun install --frozen-lockfile && bun run build`, `bun run test`, `bunx playwright install --with-deps chromium`, a `NITRO_PRESET=node-server` live build, `bun run typecheck:e2e`, `bun run test:e2e --reporter=list,json`. Keep them working verbatim.
+4. CI runs the frontend commands of §8.1 verbatim; keep them working.
 5. Run the Supabase CLI through bun: `bunx supabase <cmd>`.
-6. App `tsc --noEmit` has 33 pre-existing errors. It is not a gate (`build` and `lint` are), but never add new ones. `bun run lint` has 5 known warnings; add no new ones.
+6. App `tsc --noEmit` has 20 pre-existing errors. It is not a gate (`build` and `lint` are), but never add new ones. `bun run lint` has 5 known warnings; add no new ones.
 
 ### §2.2 Supabase CLI (local stack)
 
 Requires Docker. Container names embed `project_id`: `supabase_db_network-tree-mvp`, `supabase_kong_network-tree-mvp`, `supabase_auth_network-tree-mvp`, ... Every `docker exec` / `psql` uses `supabase_db_network-tree-mvp`.
 
 ```bash
-bunx supabase start         # boots the stack; applies migrations, then seed
-bunx supabase db reset      # wipe DB → replay migrations → re-seed
-bunx supabase db lint       # informational (CI: || true)
+bunx supabase start  # boots the stack; applies migrations, then seed
+bunx supabase db reset  # wipe DB → replay migrations → re-seed
+bunx supabase db lint  # informational (CI: || true)
 bunx supabase stop
 ```
 
 Dev CLI: v3.2.0 (via bunx). CI uses `supabase/setup-cli@v1` pinned to the same exact version (`version: latest` queries the GitHub releases API and fails on shared runners with "rate limit exceeded"); bump both together.
 
 - **`bunx supabase db push` without a flag targets the LOCAL stack** (`Target: local stack (127.0.0.1:54322)`). "Local database is up to date" says nothing about hosted.
-- Hosted pushes need `--remote` and, from an agent, `--yes`; they are owner actions (§4.6). Order: `bunx supabase migration list --remote` → `bunx supabase db push --remote --dry-run` → `bunx supabase db push --remote --yes` → run every new migration header's detection query read-only (`bunx supabase db query --remote --read-only -f <file> -o json`). Never push from a working tree with unreviewed migrations.
+- Hosted pushes need `--remote` (from an agent also `--yes`) and are owner actions: `migration list --remote` → `db push --remote --dry-run` → `--yes` → every new header's detection query via `db query --remote --read-only -f <file> -o json` (§4.5, §4.6). Never push unreviewed migrations.
 - `config.toml` uses `[auth.email] enabled` / `[auth.sms] enabled` (CLI v3.1 renamed `enable_signup` in those two sections; the old keys warn on every command and are removed in v4). The top-level `[auth] enable_signup` is valid. `[edge_runtime] enabled = false`.
 - Auth settings (`jwt_expiry` etc.) take effect only after `bunx supabase stop && bunx supabase start`; `db reset` does not reload them.
 
@@ -165,11 +115,11 @@ Dev CLI: v3.2.0 (via bunx). CI uses `supabase/setup-cli@v1` pinned to the same e
 ```bash
 cd server
 bun install --frozen-lockfile
-bun run typecheck      # tsc --noEmit over src + test
-bun run test           # vitest integration tests (needs the local stack + Redis)
-bun run build          # tsc -p tsconfig.build.json → dist/ (gitignored)
-bun run start          # node dist/server.js (export server/.env first)
-bun run start:worker   # node dist/worker.js (export server/.env first)
+bun run typecheck  # tsc --noEmit over src + test
+bun run test  # vitest integration tests (needs the local stack + Redis)
+bun run build  # tsc -p tsconfig.build.json → dist/ (gitignored)
+bun run start  # node dist/server.js (export server/.env first)
+bun run start:worker  # node dist/worker.js (export server/.env first)
 ```
 
 ## §3 DEPENDENCY POLICY AND SUPPLY-CHAIN RULES
@@ -201,9 +151,9 @@ Start from the tracked templates (`frontend/.env.example`, `server/.env.example`
 
 | Var | Meaning |
 |---|---|
-| `VITE_SUPABASE_URL` | Kong origin (`http://127.0.0.1:54321` locally). **Set it in every build.** A live build uses it for GoTrue only, and the CSP `connect-src` lists only `<origin>/auth/v1/` (`lib/csp.ts`). The `LOCAL_SUPABASE_URL` fallback in `lib/supabase.ts` is not added to the CSP, so a build without the variable has GoTrue blocked (fail closed). |
+| `VITE_SUPABASE_URL` | Kong origin (`http://127.0.0.1:54321` locally). **Set it in every build.** A live build uses it for GoTrue only; CSP `connect-src` gets `<origin>/auth/v1/`. The `LOCAL_SUPABASE_URL` fallback is not in the CSP, so a build without it fails closed. |
 | `VITE_SUPABASE_ANON_KEY` | anon key. **Set it in every build** (the local dev JWT fallback applies on the dev server only; without it a production build never hydrates). CI reads it from `bunx supabase status -o env` (`ANON_KEY`). |
-| `VITE_USE_MOCK_DATA` | **Build-time only.** `true` → mock-data demo build: the mock engine answers every data call, persona switcher and demo quick logins render, `localStorage.use_mock_data` is honoured. Absent/false → **live build**: `stripMockEngine` replaces the mock modules with throwing stubs, `checkIsMockMode()` is constant `false`, no demo tooling. The dev server always has the mock and the tooling. |
+| `VITE_USE_MOCK_DATA` | **Build-time only.** `true` → demo build (mock engine, persona switcher, demo logins, `localStorage.use_mock_data` honoured). Absent/false → **live build**: `stripMockEngine` stubs the mock modules, `checkIsMockMode()` is `false`, no demo tooling. The dev server always has both. |
 | `VITE_API_URL` | Gateway **origin** without `/v1` (e.g. `http://127.0.0.1:8787`; a trailing `/v1` or `/` is stripped, `api.ts` adds `/v1`). **Required for every live build**: it is the only data path; without it every data call fails with a clear configuration error. The frontend origin must be in the gateway's `CORS_ORIGINS`. Its origin is the gateway entry of CSP `connect-src`. Not a secret. |
 | `VITE_ERPNEXT_WEBHOOK_SECRET` | **Obsolete; no code reads it.** Never set it; CI greps the live bundle for the name. |
 
@@ -275,7 +225,7 @@ Worker variables (`server/src/worker-env.ts`, same file; the gateway never reads
 
 | Concern | Local / dev | Production / hosted | Directive |
 |---|---|---|---|
-| Gateway DB role passwords | `supabase/seed.sql` §6 sets `local-dev-api-authenticator`, `local-dev-webhook-ingest`, `local-dev-crm-worker` | Migrations create the roles **without passwords**. Set once out-of-band (`ALTER ROLE … PASSWORD '<≥32 random chars>'` as an owner role), stored in the secret manager | Never put a role password in a migration, an `.env.example` or a `VITE_*` var. `seed.sql` never runs on hosted. |
+| Gateway DB role passwords | `supabase/seed.sql` §6 sets `local-dev-api-authenticator`, `local-dev-webhook-ingest`, `local-dev-crm-worker` | Migrations create them **without passwords**: set once out-of-band (`ALTER ROLE … PASSWORD '<≥32 random chars>'`), kept in the secret manager | Never put a role password in a migration, an `.env.example` or a `VITE_*` var. `seed.sql` never runs on hosted. |
 | JWT signing | Local GoTrue signs **ES256**, JWKS at `127.0.0.1:54321/auth/v1/.well-known/jwks.json`, `iss = http://127.0.0.1:54321/auth/v1` | The project's JWKS; `iss` = its public auth URL | The gateway accepts ES256/RS256 only. A project on legacy HS256 gets 401 for every token: migrate it to asymmetric keys; never add HS256. |
 | JWT lifetime | `config.toml` `jwt_expiry = 900` | Dashboard → Authentication → JWT expiry = 900 | Bounds how long a signed-out token stays valid at the gateway (offline JWKS verification). |
 | Passwords, e-mail confirmation | `config.toml` `minimum_password_length = 12`, `enable_confirmations = false` | Dashboard → Authentication: minimum 12, leaked-password protection on, e-mail confirmation on before launch (TODO) | `/signup` calls `/v1/password-check` before GoTrue; joins are checked by the gateway. |
@@ -284,18 +234,16 @@ Worker variables (`server/src/worker-env.ts`, same file; the gateway never reads
 | Client IP | Socket address (`TRUST_PROXY_CIDRS` empty) | Load-balancer CIDRs in `TRUST_PROXY_CIDRS` | Without it every request behind an LB shares one IP bucket; a too-broad value lets clients spoof `X-Forwarded-For`. |
 | Tunnels (`cloudflared`) to a local gateway | Every caller appears as 127.0.0.1 | Real DNS → LB → gateway | For a tunnel set `TRUST_PROXY_CIDRS=127.0.0.1` and add the tunnel host to `CORS_ORIGINS` for that session only; never ship either to production. |
 | CORS | `http://localhost:8080` (+ `http://127.0.0.1:4173` for e2e) | Exact production frontend origins | No wildcards (refused at boot). |
-| ERPNext webhooks | Tests sign with a random per-test secret; local smokes use `openssl rand` in the process env only | Frappe **Webhook Secret** → `X-Frappe-Webhook-Signature` = base64 HMAC-SHA256 of the raw body (Frappe v16 signs `frappe.as_json(data)`, the bytes it sends). The Webhook doctype needs header row `Content-Type: application/json` (else 415) and `sent_at` in the JSON template. Request URLs: `<gateway>/v1/webhooks/erpnext/{opportunity,contact}` | A dev HMAC key never equals the production secret. Frappe retries non-2xx 3x (1 s, 4 s). |
-| ERPNext REST | Worker tests use `test/fake-frappe.ts`. `server/.env` holds the staging site's integration key pair (Frappe/ERPNext v16, `ERPNEXT_TIME_ZONE=Africa/Nairobi`, **real shared data**) with `ERPNEXT_WRITEBACK_DISABLED=true`; live write-back runs override it in the process env only | Dedicated integration user, role `Cygnite Integration`: Lead Read+Create, Contact Read+Write+Create, Opportunity Read+Create, nothing else | The worker only PUTs `custom_standing_score`/`custom_rating_badge` (and `custom_cygnite_member_id` when adopting a Lead's auto-created Contact). |
+| ERPNext webhooks | Tests sign with a random per-test secret; local smokes use `openssl rand` in the process env only | Frappe **Webhook Secret** (v16 signs the bytes it sends); doctype setup, template and URLs per §6.7 | A dev HMAC key never equals the production secret. Frappe retries non-2xx 3x (1 s, 4 s). |
+| ERPNext REST | Worker tests use `test/fake-frappe.ts`. `server/.env`: the staging site's key pair (v16, Africa/Nairobi, **real shared data**), `ERPNEXT_WRITEBACK_DISABLED=true` (override only in a process env) | Dedicated integration user, role `Cygnite Integration`: Lead Read+Create, Contact Read+Write+Create, Opportunity Read+Create, nothing else | The worker only PUTs `custom_standing_score`/`custom_rating_badge` (and `custom_cygnite_member_id` when adopting a Lead's auto-created Contact). |
 | ERPNext custom fields | same as production | Data, Unique, No Copy, Read Only, **not** Set Only Once: `custom_cygnite_member_id` on Lead and Contact, `custom_cygnite_tracker_id` on Opportunity; Contact also `custom_standing_score` (Float on new sites; Data accepted, Frappe refuses Data→Float in place) and `custom_rating_badge` (Data). Opportunity Types `Qualified Referral`, `Client Engagement`, `Network Introduction`, `Innovation Milestone` must exist | ERPNext v16 refuses a manual `Converted`/`Quotation` status: a deal converts by Quotation submit (→ `Quotation`) then Sales Order submit (→ `Converted`); both fire `on_change` webhooks. |
-| Invitation e-mail | `server/.env` has a locally generated 3072-bit seal key pair (local-only), `EMAIL_TRANSPORT=mailpit`, `APP_BASE_URL=http://localhost:8080`; mail lands in Mailpit | Fresh key pair per environment: public half → gateway secret store, private half → worker secret store. `EMAIL_TRANSPORT=resend`, `RESEND_API_KEY`, `EMAIL_FROM` on a verified domain, https `APP_BASE_URL` | Rotating the pair: drain pending `email.invitation` jobs first; jobs sealed with the old key go `dead` ("seal key mismatch") and the inviter re-sends via `POST /v1/invitations/:id/email`. |
+| E-mail (invitations, payout and group notices) | Local-only 3072-bit seal key pair in `server/.env`, `EMAIL_TRANSPORT=mailpit`, `APP_BASE_URL=http://localhost:8080` | Fresh seal pair per environment (public → gateway, private → worker secret store). `EMAIL_TRANSPORT=resend`, `RESEND_API_KEY`, `EMAIL_FROM` on a verified domain, https `APP_BASE_URL` | Rotating the pair: drain pending `email.invitation` jobs first; jobs sealed with the old key go `dead` ("seal key mismatch") and the inviter re-sends via `POST /v1/invitations/:id/email`. |
 | Audit retention | pg_cron `gateway-audit-maintain` (`17 3 * * *`) runs `gateway_audit_maintain()` as `postgres` | Same; enable `pg_cron` if the migration reports it unavailable | 12 months, by dropping whole monthly partitions. Never shorten it from an RPC or a client role. |
-| Other cron jobs | `gateway-idempotency-purge` (`41 * * * *`), `outbox-expire` (`*/15 * * * *`), `payout-tax-record-purge` (`23 4 1 * *`, deletes tax records older than 7 years) | same | |
-| Payouts | `seed.sql` §7 unpauses `payout_controls`; `payout_tax` stays `{withholding_rate: 0, threshold: 0}` | Migration `20261118000000` seeds `payout_controls` **paused** and `payout_tax` 0/0: a migrations-only database moves no money | An admin unpauses with `PUT /v1/rules/payout_controls` (whole value) once two admins exist. The withholding rate stays 0 until the tax adviser confirms the treatment; then `PUT /v1/rules/payout_tax`. Stage 2 (IntaSend, M-Pesa B2C + PesaLink) is opt-in per environment with `PAYOUT_DISPATCH=intasend`; the manual path keeps working. |
-| IntaSend | `server/.env` holds a **sandbox** key pair (`PAYOUT_DISPATCH=intasend` only for live smokes in the process env); tests use `test/fake-intasend.ts`. The sandbox returns no account name (every attempt waits for Resolve) and reports TS100 without moving money. Daraja variables are parked as comments in `server/.env` | Live host, live secret key in the worker's secret store, challenge in the gateway's; dashboard webhook URL `<gateway>/v1/webhooks/intasend`. The disbursement wallet must be funded; a short wallet keeps the attempt `queued` (retried every 5 min) | Never put the secret key or the challenge in chat, `ci.yml` or `VITE_*`. The webhook is unsigned: it only queues a status query. |
-| HSTS | Off (`NODE_ENV≠production`); the built frontend sends it only on https requests | Gateway: `max-age=31536000; includeSubDomains`; frontend: `nitro.config.ts` sends it on every response | Serve both over HTTPS only in production. |
-| Frontend CSP / headers | Dev server: **no CSP** (HMR needs inline scripts). Built frontend: CSP from `server.ts` on SSR responses, `BASE_SECURITY_HEADERS` + HSTS on every response via `nitro.config.ts` | node-server preset: Nitro sends the headers; cloudflare/netlify presets: Nitro writes `.output/public/_headers`; any other host must copy them | Never add `'unsafe-inline'`/`'unsafe-eval'` to `script-src`, never widen `connect-src` with a wildcard or to the whole Supabase origin. |
+| Other cron jobs | `gateway-idempotency-purge` (`41 * * * *`), `outbox-expire` (`*/15 * * * *`), `payout-tax-record-purge` (`23 4 1 * *`, deletes tax records older than 7 years), `group-event-reminders` (`*/15 * * * *`), `group-message-purge` (`47 3 * * *`, 12 months) | same | |
+| Payouts | `seed.sql` §7 unpauses `payout_controls`; `payout_tax` stays `{withholding_rate: 0, threshold: 0}` | Migration `20261118000000` seeds `payout_controls` **paused** and `payout_tax` 0/0: a migrations-only database moves no money | An admin unpauses with `PUT /v1/rules/payout_controls` once two admins exist; the withholding rate stays 0 until the tax adviser confirms it (`PUT /v1/rules/payout_tax`). IntaSend is opt-in per environment (`PAYOUT_DISPATCH=intasend`); the manual path keeps working. |
+| IntaSend | **Sandbox** keys in `server/.env` (`PAYOUT_DISPATCH=intasend` only in a smoke's process env); tests use `test/fake-intasend.ts`. The sandbox returns no account name (every attempt waits for Resolve) and reports TS100 without moving money. Daraja is parked (comments) | Live host, live secret key in the worker's secret store, challenge in the gateway's; dashboard webhook URL `<gateway>/v1/webhooks/intasend`. The disbursement wallet must be funded; a short wallet keeps the attempt `queued` (retried every 5 min) | Never put the secret key or the challenge in chat, `ci.yml` or `VITE_*`. The webhook is unsigned: it only queues a status query. |
+| HSTS, CSP, headers | Gateway HSTS off unless `NODE_ENV=production`; dev server has no CSP (§7.5) | Gateway HSTS `max-age=31536000; includeSubDomains`; frontend headers per §7.5 (other hosts than node-server/cloudflare/netlify must copy them) | HTTPS only in production; never `'unsafe-inline'`/`'unsafe-eval'` in `script-src`, never a wildcard or the whole Supabase origin in `connect-src`. |
 | Reward maturity holidays | Rule `reward_maturity` seeded with Kenyan public holidays 2026-12 … 2027-12 | same | Eid al-Fitr / Eid al-Adha are gazetted yearly: add them with `PUT /v1/rules/reward_maturity` (whole value). Extend the list before 2027-12. |
-| ZAP | Baseline against 4173, API scan against 8788, **unauthenticated only**, `RATE_LIMIT_MODE=monitor`, jobs parked | — | Never run an authenticated active scan against a stack whose worker can reach the real Frappe site. |
 
 ### §4.5 Detection queries (run read-only after every hosted push; a hit is handed to the owner, never "cleaned up" with UPDATE/DELETE)
 
@@ -306,26 +254,30 @@ Worker variables (`server/src/worker-env.ts`, same file; the gateway never reads
 | `20261111000000_override_reward_split` | `… GROUP BY ve.id, ve.amount HAVING sum(rs.amount) > ve.amount` (header) | over-minting |
 | `20261112000000_reward_maturity_and_suspension_voids` | `SELECT id FROM public.reward_share WHERE status IN ('accrued','reinstated','voided') AND payable_at IS NULL;` | maturity bypass |
 | `20261113000000_phase6_gateway_cutover` | the gated RPCs whose `pg_get_functiondef` lacks `require_gateway_request()` (header) | a client write RPC reachable through PostgREST |
-| `20261118000000_payout_profiles_and_tax` | three-part `UNION ALL` (header): `self_or_unapproved` (a new-style request `processing`/`paid` without an approver or approved by the requester), `paid_without_record` (paid without a reference or a `payout_tax_record`), `ungated_rpc` (a payout RPC without `require_gateway_request()`) | money moved without the second admin or without the tax record; a payout RPC reachable through PostgREST |
-| `20261119000000_payout_dispatch_intasend` | four-part `UNION ALL` (header): `paid_ref_mismatch` (paid with a reference other than its succeeded attempt's), `rejected_after_send` (rejected with a non-failed attempt), `self_dispatched` (the requester dispatched or resolved), `ungated_rpc` | money moved, or could move, outside the maker-checker flow |
-| `20261120000000_consent_signup_and_kyc_freeze_waiver` | three-part `UNION ALL` (header): `member_without_consent` (a member created after the first consent row has none; test fixtures create such members locally, so run it right after `db reset`), `ungated_rpc` (`redeem_invitation` without the marker), `old_redeem_signature` (`redeem_invitation(text,text)` still exists) | a member joined without recorded consent, or the old join RPC is reachable |
+| `20261118000000_payout_profiles_and_tax` | `self_or_unapproved` (processing/paid without an approver, or self-approved), `paid_without_record`, `ungated_rpc` | money moved without the second admin or without the tax record; a payout RPC reachable through PostgREST |
+| `20261119000000_payout_dispatch_intasend` | `paid_ref_mismatch` (not its succeeded attempt's reference), `rejected_after_send`, `self_dispatched` (requester dispatched or resolved), `ungated_rpc` | money moved, or could move, outside the maker-checker flow |
+| `20261120000000_consent_signup_and_kyc_freeze_waiver` | `member_without_consent` (locally only right after `db reset`: test fixtures create such members), `ungated_rpc`, `old_redeem_signature` | a member joined without recorded consent, or the old join RPC is reachable |
+| `20261203000000_groups_management` | `ungated_rpc`, `self_decided` (a membership decided by its own member), `anon_roster` | a group write via PostgREST, a self-approval, or an anonymous roster |
+| `20261204000000_group_rules_and_leads` | `ungated_rpc`, `old_signature` (the pre-rules `request_to_join_group`/`create_group`/`update_group` overloads), `lead_not_active` | a group write via PostgREST, a stale overload, or a lead without an active membership |
+| `20261205000000_group_events` | `ungated_rpc`, `over_capacity` (more `going` than places), `client_grant` (a client role may SELECT an event table) | a write via PostgREST, a broken waitlist, a readable table |
+| `20261206000000_group_chat` | `ungated_rpc`, `deleted_with_text` (a deleted message keeps its body), `client_grant` (on the three chat tables) | a write via PostgREST, an erasure that kept text, a readable table |
 
 Every new migration header carries its own detection query.
 
 ### §4.6 Hosted project state (owner actions only)
 
-- The repo is linked to the hosted production project (`supabase/.temp/project-ref`, gitignored). Hosted has every migration up to `20261112000000`; **`20261113000000_phase6_gateway_cutover`, `20261118000000_payout_profiles_and_tax`, `20261119000000_payout_dispatch_intasend` and `20261120000000_consent_signup_and_kyc_freeze_waiver` are local only** and go out in one window (step 4; each needs the earlier ones). Until `20261113000000` is pushed, hosted still exposes the PostgREST write RPCs. The gateway in this tree calls their signatures (`request_redemption(numeric,text)`, `process_redemption_request(uuid,text,text,text)`, the payout and dispatch RPCs, `redeem_invitation(text,text,jsonb)`): against a database without them those routes answer 500, and self-service signups create no member.
+- The repo is linked to the hosted production project (`supabase/.temp/project-ref`, gitignored). Hosted has every migration up to `20261112000000`; **`20261113000000_phase6_gateway_cutover`, `20261118000000_payout_profiles_and_tax`, `20261119000000_payout_dispatch_intasend` `20261120000000_consent_signup_and_kyc_freeze_waiver` and the groups migrations `20261203000000`..`20261206000000` are local only** and go out in one window (step 4; each needs the earlier ones). Until `20261113000000` is pushed, hosted still exposes the PostgREST write RPCs. The gateway in this tree calls their RPC signatures: against a database without them the redemption, payout, join and group routes answer 500, and self-service signups create no member.
 - Hosted has 0 admins, and the three gateway roles have no password (cannot log in). No `practice_groups` rule exists (same as locally). The hosted Edge Functions list is empty; unset any leftover function secrets.
 - Rollout order:
   1. set the three role passwords (`ALTER ROLE … PASSWORD`, SQL editor, secret manager; never in chat);
   2. create the first admin `member_role` row by hand for one existing active member, then a second admin through `POST /v1/members/:id/admin-role` (maker-checker needs two);
   3. deploy the gateway, the worker and a live frontend built with `VITE_API_URL` and `VITE_SUPABASE_URL`;
-  4. only then push `20261113000000` and, in the same window, `20261118000000`, `20261119000000` and `20261120000000` (dry-run, then `--yes`) and run their detection queries read-only; pushing `20261113000000` earlier gives a frontend without `VITE_API_URL` 42501 on every write;
+  4. only then push `20261113000000` and, in the same window, `20261118000000`, `20261119000000`, `20261120000000` and `20261203000000`..`20261206000000` (dry-run, then `--yes`) and run their detection queries read-only; pushing `20261113000000` earlier gives a frontend without `VITE_API_URL` 42501 on every write;
   4a. payouts start paused: an admin sets `payout_controls` limits and unpauses it (`PUT /v1/rules/payout_controls`); `payout_tax` stays 0/0 until the tax adviser confirms the rate;
   4b. IntaSend (optional): live key on the worker, challenge on the gateway, `PAYOUT_DISPATCH=intasend` on both, dashboard webhook → `<gateway>/v1/webhooks/intasend`, wallet funded;
   5. switch the hosted Data API off (Dashboard → API settings): `authenticated` keeps table SELECT for the gateway, so the toggle is what closes PostgREST reads;
   6. point the Frappe Webhook Request URLs at `<gateway>/v1/webhooks/erpnext/{opportunity,contact}`;
-  7. groups need no rollout step. `/v1/groups` and the `/groups` page read only the `group` table (migration `20261102000000` seeds two rows); no route creates, edits or deletes a group (owner SQL only). The `practice_groups` rule (Settings editor, `PUT /v1/rules/practice_groups`) is stored and validated but read by nothing: publishing it shows no group.
+  7. groups need no step beyond their migrations (event e-mails need the worker's e-mail transport): admins create, edit and archive (never delete) them on `/groups`. The legacy `practice_groups` rule key is still accepted by `update_rule_config`; nothing reads it.
 - `CHECK redemption_request_not_self_decided` is `NOT VALID` on existing rows.
 - Read-only hosted checks: `bunx supabase migration list --remote` and `bunx supabase db query --remote --read-only -f <file> -o json`. Results may hold real members' PII: select counts and flags, never rows.
 
@@ -359,7 +311,7 @@ Admins manage all rows; members select their own (plus catalogue reads where app
 |---|---|---|---|---|
 | `api_authenticator` | LOGIN NOINHERIT; no SUPERUSER/BYPASSRLS/CREATEROLE/CREATEDB/REPLICATION; `statement_timeout=10s` | `authenticated`, `anon` (SET ROLE only; NOINHERIT inherits nothing) | `USAGE` on `public`; `EXECUTE gateway_record_audit(...)`. No table privileges. | gateway API pool (`withUser`, `withAnon`) |
 | `webhook_ingest` | same | none | `USAGE` on `public`; `EXECUTE ingest_erpnext_opportunity(jsonb,text)`, `ingest_erpnext_contact(jsonb)`, `payout_webhook_nudge(text)`. No table privileges. | gateway webhook pool (`withIngest`) |
-| `crm_worker` | same | none | `USAGE` on `public`; `EXECUTE` on `sync_member_crm_metadata(uuid,text,text)`, `outbox_claim(int,int,text[])`, `outbox_complete(bigint,uuid)`, `outbox_fail(bigint,uuid,text,int,bool,bool)`, `crm_member_context(uuid)`, `crm_tracker_context(uuid)`, `crm_record_opportunity(uuid,text)`, `crm_state_get(text)`, `crm_state_set(text,text)`, `ingest_erpnext_opportunity(jsonb,text)`, `invitation_email_context(uuid)`, `payout_destination_email_context(uuid)`, `payout_dispatch_context(uuid)`, `payout_attempt_begin(uuid,text)`, `payout_attempt_send_result(uuid,text,text,text,text,text)`, `payout_attempt_record_status(uuid,text,text,text,text,text,text,text,numeric)`, `payout_enqueue_checks(int)`. No table privileges. | outbox worker |
+| `crm_worker` | same | none | `USAGE` on `public`; `EXECUTE` on `sync_member_crm_metadata(uuid,text,text)`, `outbox_claim(int,int,text[])`, `outbox_complete(bigint,uuid)`, `outbox_fail(bigint,uuid,text,int,bool,bool)`, `crm_member_context(uuid)`, `crm_tracker_context(uuid)`, `crm_record_opportunity(uuid,text)`, `crm_state_get(text)`, `crm_state_set(text,text)`, `ingest_erpnext_opportunity(jsonb,text)`, `invitation_email_context(uuid)`, `payout_destination_email_context(uuid)`, `payout_dispatch_context(uuid)`, `payout_attempt_begin(uuid,text)`, `payout_attempt_send_result(uuid,text,text,text,text,text)`, `payout_attempt_record_status(uuid,text,text,text,text,text,text,text,numeric)`, `payout_enqueue_checks(int)`, `group_event_email_context(uuid,uuid,text)`. No table privileges. | outbox worker |
 
 Invariants (`assertRolePosture()` at boot of gateway and worker, and `db-context.test.ts`):
 - None of the three roles is SUPERUSER, BYPASSRLS, REPLICATION, CREATEROLE, CREATEDB or INHERIT.
@@ -370,17 +322,17 @@ Function EXECUTE grants (public schema, non-trigger; `G` = starts with `PERFORM 
 
 | Executable by | Functions |
 |---|---|
-| `authenticated`, `service_role`, gated `G` (client mutation RPCs) | `activate_member`, `confirm_value_event`, `create_invitation`, `decide_group_membership`, `decide_sanction`, `dispatch_payout(uuid,text)`, `flag_member`, `grant_admin`, `process_redemption_request(uuid,text,text,text)`, `reactivate_member(uuid,text,boolean)`, `record_skill_vouch`, `request_redemption(numeric,text)`, `request_to_join_group`, `resolve_payout_attempt(uuid,text,text,text)`, `revoke_admin`, `revoke_member`, `set_payout_destination(text,text,text,text,text)`, `set_payout_profile(text,text)`, `suspend_member`, `update_rule_config`, `verify_payout_profile(uuid,text,text)` |
+| `authenticated`, `service_role`, gated `G` (client mutation RPCs) | `activate_member`, `cancel_group_event`, `confirm_value_event`, `create_group`, `create_group_event`, `create_invitation`, `decide_group_membership`, `decide_sanction`, `delete_group_message`, `dispatch_payout(uuid,text)`, `edit_group_message`, `flag_member`, `grant_admin`, `invite_to_group`, `leave_group`, `moderate_group_message`, `post_group_message`, `publish_group_event`, `process_redemption_request(uuid,text,text,text)`, `reactivate_member(uuid,text,boolean)`, `record_skill_vouch`, `report_group_message`, `request_redemption(numeric,text)`, `request_to_join_group(uuid,int)`, `resolve_payout_attempt(uuid,text,text,text)`, `revoke_admin`, `revoke_member`, `rsvp_group_event`, `set_group_event_attendance`, `set_group_lead`, `set_payout_destination(text,text,text,text,text)`, `set_payout_profile(text,text)`, `suspend_member`, `update_group`, `update_group_event`, `update_rule_config`, `verify_payout_profile(uuid,text,text)` |
 | `authenticated` only, not definer (pure) | `payout_destination_hint(text,text,text,text)`, `payout_freeze_ends_at(timestamptz,int,text,timestamptz)` |
 | `anon`, `authenticated`, `service_role`, gated `G` (join helpers, the K4 allowlist) | `redeem_invitation(text,text,jsonb)`, `validate_invitation_token(text)` |
 | `authenticated` only, gated `g` | `submit_opportunity(text,text,numeric,text,text,uuid[])`, `queue_invitation_email(uuid,text,text)`, `gateway_idempotency_begin(text,text,text)`, `gateway_idempotency_finish(text,text,int,jsonb)` |
-| `authenticated`, `service_role`, not gated (reads and RLS helpers) | `get_network`, `get_dashboard_summary`, `get_value_event_detail`, `get_skill_vouches`, `get_active_rules`, `open_sanctions`, `active_currency`, `current_member_id`, `active_caller_member_id`, `caller_is_admin`, `is_admin` |
-| owner only (EXECUTE revoked from `PUBLIC, anon, authenticated, service_role`) | `require_gateway_request` (not definer; callable inside the definer RPCs), `create_reward_shares_for_event` (only caller: `confirm_value_event`), `outbox_enqueue`, `outbox_expire`, `gateway_idempotency_purge`, `gateway_audit_maintain`, `gateway_audit_ensure_partitions`, `gateway_audit_lock_partition`, `reward_override_ids`, `reward_payable_at`, `vouch_for_skill`, `normalize_ke_phone`, `payout_tax_record_purge`, `payout_name_check`, `payout_settle_paid`, `consent_policy_version`, `consent_payload_error`, `consent_profile_metadata`, `record_member_consent`, and every trigger function |
+| `authenticated`, `service_role`, not gated (reads and RLS helpers) | `get_network`, `get_dashboard_summary`, `get_value_event_detail`, `get_skill_vouches`, `get_group_roster`, `get_group_events`, `get_group_event_rsvps`, `get_group_messages`, `get_group_message_reports`, `group_member_count`, `get_active_rules`, `open_sanctions`, `active_currency`, `current_member_id`, `active_caller_member_id`, `caller_is_admin`, `is_admin` |
+| owner only (EXECUTE revoked from `PUBLIC, anon, authenticated, service_role`) | `require_gateway_request` (not definer; callable inside the definer RPCs), `create_reward_shares_for_event` (only caller: `confirm_value_event`), `outbox_enqueue`, `outbox_expire`, `gateway_idempotency_purge`, `gateway_audit_maintain`, `gateway_audit_ensure_partitions`, `gateway_audit_lock_partition`, `reward_override_ids`, `reward_payable_at`, `vouch_for_skill`, `normalize_ke_phone`, `payout_tax_record_purge`, `payout_name_check`, `payout_settle_paid`, `consent_policy_version`, `consent_payload_error`, `consent_profile_metadata`, `record_member_consent`, `group_input_error`, `group_is_lead`, `group_is_full`, `group_require_manager`, `group_require_poster`, `group_event_input_error`, `group_event_fill_waitlist`, `group_event_enqueue`, `group_event_enqueue_reminders`, `group_message_body`, `group_message_json`, `group_message_purge`, and every trigger function |
 
 Table privileges:
 - `anon`: no privilege on any table, view or sequence in `public`.
 - `authenticated`: **SELECT only** (under RLS) on `backing`, `gateway_audit_log` (admin policy), `group`, `group_membership`, `identity_signal`, `invitation`, `joining_edge`, `member`, `member_consent` (own + admin), `member_payout_profile` (own + admin), `member_role`, `opportunity_tracker`, `payout_attempt` (admin policy only), `payout_destination` (own + admin), `payout_tax_record` (admin policy only), `redemption_request`, `reward_share`, `sanction`, `skill_vouch`, `status_history`, `value_event`, `value_event_approval`, the view `my_rewards`; and column-level SELECT on `outbox_job` for every column **except `sealed_secret`** (admin policy). No INSERT/UPDATE/DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN or sequence privilege anywhere. On hosted, `authenticated` table SELECT is why the Data API toggle must close PostgREST (§4.6).
-- No grants at all (RLS on): `crm_sync_state`, `gateway_idempotency_key`, `reward_share_status_log`, `rule_config` (except `service_role`), every `gateway_audit_log_*` partition.
+- No grants at all (RLS on): `crm_sync_state`, `gateway_idempotency_key`, `group_event`, `group_event_rsvp`, `group_message`, `group_message_report`, `group_moderation_log` (read through the definer reads), `reward_share_status_log`, `rule_config` (except `service_role`), every `gateway_audit_log_*` partition.
 - `service_role` keeps the Supabase default table grants; the gateway never uses it. Since `reward_share` triggers allow INSERT/UPDATE by the table owner only, `service_role` cannot write shares.
 
 **K4 rule:** no non-trigger SECURITY DEFINER function in `public` is executable by `anon` except `redeem_invitation` and `validate_invitation_token`. Adding to the allowlist needs the owner's written reason. Check after every migration (§5.6).
@@ -449,7 +401,7 @@ Table privileges:
 
 **CRM link (`sync_member_crm_metadata(member, party, contact)`):** writes `member.metadata.erpnext_party_id` (Frappe Lead name), `erpnext_party_type='Lead'`, `erpnext_contact_id`, `crm_provisioned_at`, and appends `identity_signal('erpnext_contact_mapped', source 'gateway')`. Write-once (same → `{"status":"unchanged"}`, different → 23001); one contact per member (23505, unique partial index `member_erpnext_contact_id_key`); active members only (22023); names 1..140 printable chars without padding (22023); unknown member P0002. Callers pass only Frappe names the worker created or found by `custom_cygnite_member_id`, never names found by email search (§15).
 
-**Outbox (`outbox_job`):** `kind, dedupe_key, payload, status pending|running|done|dead, attempts, max_attempts=8, run_after, lease_id, locked_until, last_error≤500, expires_at, sealed_secret`. One PENDING job per `dedupe_key` (partial unique index). `outbox_claim(limit, lease_sec, kinds)` increments `attempts` and issues a fresh `lease_id`; an expired lease is re-claimable, and on the final attempt it goes `dead`. `outbox_complete`/`outbox_fail` act only with the current `lease_id`. `outbox_fail(…, p_permanent, p_count_attempt)`: permanent → `dead`; `p_count_attempt=false` gives the attempt back. Kinds: `crm.create_opportunity` (dedupe `opportunity:<tracker id>`), `crm.push_standing` (dedupe `standing:<member id>`), `email.invitation`, `email.payout_destination_changed` (dedupe `payout-destination:<member id>:<version>`, payload `{member_id, version}`), `payout.dispatch` / `payout.check` (dedupe `payout-dispatch:<attempt>` / `payout-check:<attempt>`, payload `{attempt_id}`).
+**Outbox (`outbox_job`):** `kind, dedupe_key, payload, status pending|running|done|dead, attempts, max_attempts=8, run_after, lease_id, locked_until, last_error≤500, expires_at, sealed_secret`. One PENDING job per `dedupe_key` (partial unique index). `outbox_claim(limit, lease_sec, kinds)` increments `attempts` and issues a fresh `lease_id`; an expired lease is re-claimable, and on the final attempt it goes `dead`. `outbox_complete`/`outbox_fail` act only with the current `lease_id`. `outbox_fail(…, p_permanent, p_count_attempt)`: permanent → `dead`; `p_count_attempt=false` gives the attempt back. Kinds: `crm.create_opportunity` (dedupe `opportunity:<tracker id>`), `crm.push_standing` (dedupe `standing:<member id>`), `email.invitation`, `email.payout_destination_changed` (dedupe `payout-destination:<member id>:<version>`, payload `{member_id, version}`), `payout.dispatch` / `payout.check` (dedupe `payout-dispatch:<attempt>` / `payout-check:<attempt>`, payload `{attempt_id}`), `email.group_event` (one job per recipient, dedupe `group-event:<event>:<kind>:<member>`, payload `{event_id, member_id, kind}`).
 
 **Opportunity intake (`submit_opportunity`):** active caller only (42501), gateway transactions only; type A/B/D/E, title 3..200, value 0 < v ≤ 1e12, currency `^[A-Z0-9]{3,10}$`, notes ≤ 2000, co-referrers ≤ 10 distinct existing members, not the caller (all 22023). Inserts the tracker row (status `Submitted`) and enqueues `crm.create_opportunity` in one transaction. Never touches the ledger.
 
@@ -473,6 +425,15 @@ Table privileges:
 **Payout decisions (`process_redemption_request(id, status, reason, payment_reference)`):** admin only (42501); **an admin never decides their own request** (42501 "Another administrator must decide your own redemption request", checked before the state check), backed by CHECKs `redemption_request_not_self_decided` and `_not_self_approved` (23514). `pending → paid`, `processing → processing` and anything after `paid`/`rejected` → 23001; unknown → P0002; status outside processing/paid/rejected → 22023. `rejected` (from pending or processing, reason optional) always works, also while paused, and refunds by dropping out of the §5.4 deduction. Approval (`→ processing`) and `paid` re-check (22023 each): not a legacy row (`gross_amount` NULL → "predates payout profiles", reject only), not paused, KYC `verified`, the destination version unchanged since the request, the freeze over; the approval then checks the global East Africa day cap (Σ gross of today's approvals + this ≤ `max_global_day`, under the `payout-global-day` lock) and writes `approved_by`/`approved_at`. `paid` needs `payment_reference` (uppercased, `^[A-Z0-9][A-Z0-9/-]{5,39}$`, unique → 23505) and inserts the immutable `payout_tax_record` (legal name, KRA PIN, gross/tax/net, method, hint, reference, approver, payer, `paid_at`). The approver and the payer may be the same admin; neither may be the requester.
 
 **Payout rules (validated by `update_rule_config`, 22023):** `payout_controls = {paused: bool, max_per_payout, max_per_member_day, max_global_day: whole 1..1e9 with per_payout ≤ member_day ≤ global_day, destination_freeze_hours: 24..168}`; `payout_tax = {withholding_rate: 0..0.3, ≤ 4 dp; threshold: whole ≥ 0}`. `get_active_rules()` returns both.
+
+**Groups (`20261203000000`..`20261206000000`):** practice areas; joining, posting and events never touch reward points (§9.2). A **manager** is an admin or an active **lead** of the group (CHECK: a lead row is active; `trg_group_membership_reset_role` sets `member` on any other status).
+- `group`: unique `name`, `description` ≤ 500, `admin_only`, `min_standing_score`, `archived_at`, `join_policy` open|request(default)|invite, `capacity` NULL or 1..10000, `visibility` listed|unlisted, `posting_policy` members|leads, `conduct_text` ≤ 4000, `conduct_version` (bumped by every text change). `group_membership`: `pending|invited|active|rejected|left|removed` (one row per member and group), `role`, `conduct_version_accepted`, `invited_by`, `decided_*`.
+- `create_group` / `update_group(…, archived)`: admin (42501), whole value, `group_input_error` (22023); duplicate name 23505. Edits remove no one; archived → no requests, approvals, invitations, events or posts (22023). `group_member_count(id)` counts active rows past RLS.
+- `request_to_join_group(id, conduct_version)`: active caller, net-positive standing (42501); conduct text → the current version required (22023), and an active/pending caller only records it. Then archived (22023), admin-only and minimum standing (42501); an `invited` row → active (full → 22023); invite-only → 22023; open, not full, not `removed` → active; else pending. Capacity checks hold the `group-capacity:<id>` advisory lock.
+- `decide_group_membership(id, approve|reject|remove, reason ≤ 1000)`: approve/reject by a manager, remove by admins (42501); **nobody decides their own membership** (42501 → 409 `maker_checker`); state 23001; archived or full → 22023. `invite_to_group(id, email)`: manager; exactly one active member with that e-mail, not self, not pending, `removed` only by admins (22023); active/invited → `already_*`; the invitation is the approval (`decided_by` = inviter); accept via join, decline via `leave_group`. `set_group_lead`: admin, never own (42501 → 409), active rows (23001). `leave_group`: pending/invited/active → `left`, else P0002.
+- `get_group_roster(id)` (not gated): admins and active members (42501): `is_lead`, `can_manage`, `members` (`role`, `is_self`; `membership_id` for managers), and `pending`/`invited` for managers.
+- Events (`group_event`, `group_event_rsvp`): `create_group_event` (manager, future start, draft; `group_event_input_error`: title 3..140, description ≤ 2000, end after start within 14 days, in-person location 2..300, online `https://` link ≤ 500, capacity 1..10000), `update_group_event` (not cancelled or started, 23001; re-arms the reminder; promotes the waitlist), `publish_group_event` (draft only; queues `published` to the other active members), `cancel_group_event(reason 3..500)` (unfinished; queues `cancelled` to going/maybe/waitlisted if published), `rsvp_group_event(going|maybe|declined)` (active member, current conduct, published and not started; past capacity → `waitlisted`; leaving `going` promotes the oldest), `set_group_event_attendance` (manager, after the start, existing RSVP else P0002; a record only). `get_group_events` (newest 200; drafts for managers; `meeting_url` only for managers and going/maybe), `get_group_event_rsvps` (`attended` for managers). Cron `group_event_enqueue_reminders()`: one `reminder` per going/maybe member within 24 h of the start. `group_event_email_context` (worker) answers `send`/`skip_reason`; e-mails never carry the meeting link.
+- Chat (`group_message`, `group_message_report`, `group_moderation_log`): one channel per group. Posting (`group_require_poster`): active member (42501), not archived, leads-only groups → managers, current conduct (22023); bodies 1..2000 after trim. `edit_group_message` (author; deleted 23001, hidden 22023), `delete_group_message` (author; erases the body), `report_group_message(reason 3..500)` (not own; once per reporter), `moderate_group_message(hide|unhide|pin|unpin|dismiss_reports, reason)` (manager; hide needs a reason 3..500 the author sees and resolves reports; ≤ 3 pins; logged). `get_group_messages(id, before, limit ≤ 100)`: newest first + `pinned`, `can_post`, `can_moderate`; hidden bodies for managers only, `hidden_reason` for managers and the author, `open_reports` for managers. `get_group_message_reports()`: admins. Cron `group_message_purge()`: 12 months.
 
 **Payout dispatch, stage 2 (`20261119000000`, IntaSend M-Pesa B2C + PesaLink):**
 - `payout_attempt` (admin SELECT policy only; no client writes): one row per send of a `processing` request, snapshotting channel (`MPESA-B2C`/`PESALINK`), bank code, net amount, currency, destination version + hint, verified legal name + KRA PIN; `idempotency_key = nt-<request>-<attempt_no>` (unique; sent to IntaSend as the transaction key and batch reference). Rows are never deleted; snapshot columns immutable; provider and settlement columns write-once (trigger `payout_attempt_guard`, 23001).
@@ -516,7 +477,7 @@ It is enforced twice on purpose: in `request_redemption` (the gate, under the ad
 ### §5.6 Database test coverage
 
 There are no SQL test suites. Database behaviour is proven by:
-1. **`server/test` integration tests** against the real local stack (§6.8): they call the RPCs through the least-privilege roles and through real PostgREST, so grants, RLS, SQLSTATEs and the ledger rules run end to end. Main owners: `phase6-cutover.test.ts` (gateway-only guard of the gated RPCs, anon reads), `ledger.test.ts` and `webhooks.test.ts` (sign-off, minting, the split and its holds, attribution freeze), `redemptions.test.ts` (balance gate, idempotency, maker-checker), `member-actions.test.ts` (lifecycle, voids, reinstatement), `db-context.test.ts` (role posture, no-context 42501).
+1. **`server/test` integration tests** against the real local stack (§6.8): they call the RPCs through the least-privilege roles and through real PostgREST, so grants, RLS, SQLSTATEs and the ledger rules run end to end. Owners per area: §6.8.
 2. **Migration-header detection queries** (§4.5).
 3. **CI's fresh replay:** every migration applies to an empty stack and the recorded count equals the file count.
 4. **Frontend mock-parity tests** (`reward-split.test.ts`, `reward-maturity.test.ts`) replay the SQL's vectors. The SQL stays the authority.
@@ -587,6 +548,7 @@ The gateway is the only client data path: a live frontend talks to GoTrue (auth)
 | `redemption` | auth id | 3/min (counts every attempt, incl. 400s and replays) | fail closed |
 | `public` | client IP | 20/min | fail closed |
 | `webhook` | client IP | 120/min (before the signature/challenge check; ERPNext and IntaSend) | fail open |
+| `group_post` | auth id | 20/min (post, edit, report) | fail open |
 
 429 carries `Retry-After` + `RateLimit-Limit/Remaining/Reset`; `RATE_LIMIT_MODE=monitor` logs instead.
 
@@ -641,14 +603,18 @@ The gateway is the only client data path: a live frontend talks to GoTrue (auth)
 | `POST /v1/members/:id/admin-role/revoke` | admin | — | `revoke_admin(id)` | Not admin → 404; self → 409. Result: `remaining_admins`. |
 | `GET /v1/members/:id/vouches` | user | — | `get_skill_vouches(id)` | `{vouches}`; stranger → 403. |
 | `POST /v1/members/:id/vouches` | active | — | `record_skill_vouch(id, skill)` | 201. Strict body `{skill: 1..64}`; the allowlist lives in the RPC ("Unsupported skill" 422). Self → 409; outside the caller's backing reach → 403. |
-| `GET /v1/groups` | user | — | all `group` (`created_at, id`) + own `group_membership` | `{groups, memberships}`; own-only for admins too. `groups.test.ts`. |
-| `POST /v1/groups/:id/join-requests` | active | — | `request_to_join_group(id)` | 200 `{success, status: pending\|active, …}`; repeats → `already_requested`/`already_member`. Ineligible (admin-only group, `min_standing`) → 403; unknown → 404. A rejected request may be re-opened. |
-| `GET /v1/admin/group-memberships?status=pending(default)\|active\|rejected&limit=1..200(100)&offset` | admin | — | `group_membership` + `group.name` + member name/email | `{memberships, total, limit, offset}`, oldest first. |
-| `POST /v1/group-memberships/:id/decision` | admin | — | `decide_group_membership(id, action, reason)` | Strict body `{action: approve\|reject, reason?: 1..1000}`. Decided → 409; unknown → 404. |
+| `GET /v1/groups` · `GET /v1/groups/:id` | user | — | `group` + `group_member_count()` + own `group_membership` | `{groups, memberships}`: archived and unlisted groups only for admins and callers with a row · `{group, membership}`: unlisted opens by link; archived without a row (non-admin) or unknown → 404. `groups.test.ts`. |
+| `POST /v1/groups` (201) · `PUT /v1/groups/:id` | admin | — | `create_group` · `update_group` | Strict bodies with the §5.3 rule fields (`PUT`: whole value + `archived`; returns `conduct_version`). Duplicate name → 409. |
+| `POST /v1/groups/:id/join-requests` · `…/leave` · `GET …/members` | active · user · user | — | `request_to_join_group` · `leave_group` · `get_group_roster` | Join body `{conduct_version?}`; ineligible → 403; archived, invite-only, full, conduct → 422. Leave with nothing open → 404. Roster outsiders → 403. |
+| `POST /v1/groups/:id/invitations` (201) | active | — | `invite_to_group` | `{email}`. Not a manager → 403; refusals → 422. |
+| `GET /v1/admin/group-memberships?status=pending(default)\|invited\|active\|rejected\|left\|removed&limit=1..200(100)&offset` | admin | — | `group_membership` + names | `{memberships, total, limit, offset}`, oldest first. |
+| `POST /v1/group-memberships/:id/decision` · `…/role` | active · admin | — | `decide_group_membership` · `set_group_lead` | `{action, reason?: 1..1000}` · `{role: member\|lead}`. Own membership → **409 `maker_checker`** (decision: checked first); not admin/lead → 403; wrong state → 409; archived/full → 422. |
+| `GET\|POST /v1/groups/:id/events` · `PUT /v1/group-events/:id` · `POST …/publish` · `POST …/cancel` · `POST …/rsvp` · `GET …/rsvps` · `PUT …/attendance/:memberId` | GETs user, writes active | — | the §5.3 event RPCs | Event body `{title, description, starts_at, ends_at (ISO + offset), location_kind, location, meeting_url, capacity}`; create 201; cancel `{reason}`; rsvp `{response}`; attendance `{attended}`. Non-manager → 403, state → 409, validation → 422. `group-events.test.ts`. |
+| `GET\|POST /v1/groups/:id/messages?before&limit=1..100(50)` · `PUT\|DELETE /v1/group-messages/:id` · `POST …/reports` · `POST …/moderation` · `GET /v1/admin/group-message-reports` | GET/DELETE user, admin queue admin, others active | `group_post` on POST message, PUT, reports | the §5.3 chat RPCs | `{body: 1..2000}`; post and report 201; `{reason}`; `{action, reason?}`. Not the author → 403. `group-chat.test.ts`. |
 
 Every authenticated-callable ledger RPC has a route except the helpers `active_currency()` / `caller_is_admin()` (covered by `/v1/rules` and `/v1/me`). Non-admins get the unknown-route 404 on every admin route.
 
-**Idempotency-Key contract** (`defineRoute({ idempotencyKey: "required" })`): the header is checked after body validation; OpenAPI documents it as a required header plus `x-idempotency-key: required`. Keys are scoped per caller (`auth.uid()`) and per route (`scope` = `"POST /v1/redemptions"`), hashed over the canonical JSON (sorted keys) of the **validated** body, stored in Postgres in the money transaction (§5.3), kept 24 h.
+**Idempotency-Key contract** (`defineRoute({ idempotencyKey: "required" })`): checked after body validation; OpenAPI marks it required (`x-idempotency-key`). Scoped per caller and route (`scope` = `"POST /v1/redemptions"`), hashed over the sorted-key JSON of the **validated** body, stored in the money transaction (§5.3), kept 24 h.
 
 **Webhook payload contract** (Frappe Webhook doctype, Doc Event `on_change`, JSON Request Body, header `Content-Type: application/json`, Enable Security):
 
@@ -674,6 +640,7 @@ Contact webhook: `{"doctype","name","modified","sent_at"}`.
 - `email.payout_destination_changed`: `payout_destination_email_context` (record missing → dead) → a newer destination version than the job's → complete without sending ("superseded"); an older one → dead → member has no e-mail → dead → send the masked hint, the change time and the time payouts resume, with a link to `<APP_BASE_URL>/rewards` (Resend `Idempotency-Key: payout-destination:<member>:<version>`) → complete. Sent to suspended members too (they must learn of a change they did not make). Same transport error rules as invitations.
 - `payout.dispatch` (`src/jobs/payout-dispatch.ts`): `payout_dispatch_context` → an attempt already `sending` (a crash or lease expiry mid-send) → `unknown`, **never a second send** → not `queued` → done → wallet check (`GET /wallets/?currency=KES`, `can_disburse` and balance ≥ amount; short → `DeferJobError`, retried in 300 s without charging an attempt) → best-effort `validate-accounts` name → `payout_attempt_begin` (refusal → `failed`, done) → `POST /send-money/initiate/` once (`requires_approval: "NO"`, narrative "NT reward payout", the attempt's idempotency key) → `send_result`: tracking id → `sent`; a 4xx refusal → `failed`; timeout/5xx/no tracking id → `unknown` (admin resolves). POST is never retried.
 - `payout.check`: `POST /send-money/status/` → `payout_attempt_record_status`. Batch BF105 (waiting for a top-up) → `POST /send-money/cancel/` so the next check fails it. Every `PAYOUT_POLL_SEC` the loop calls `payout_enqueue_checks(PAYOUT_POLL_SEC)`; the webhook only speeds this up.
+- `email.group_event` (`src/jobs/group-event-email.ts`): `group_event_email_context` → `send` false → complete as `skipped: <reason>` → send (published / reminder / cancelled; no meeting link; Resend `Idempotency-Key` = the dedupe key; link `<APP_BASE_URL>/groups/<id>`) → complete. Same transport error rules as invitations.
 - Kind filter: `tick()` claims via `outbox_claim(batch, lease, kinds)`: CRM kinds are skipped while the ERPNext circuit is open; e-mail kinds are claimed only when `EMAIL_TRANSPORT ≠ disabled`; `payout.*` kinds only when `PAYOUT_DISPATCH=intasend`.
 - Failures: `PermanentJobError` or SQLSTATE 22023/23001/23505/23514/42501/P0002/22P02 → `dead`; `LockBusyError` and open circuit → retry without charging an attempt; everything else (incl. ERPNext 4xx config errors such as `LinkValidationError`) → retry with backoff 30 s·2^(n−1) ≤ 1 h + 20 % jitter, `dead` after 8 attempts. `last_error` is a PII-free summary (`ERPNext HTTP 417 LinkValidationError`, `DB 23505: …`); response bodies are never stored or logged.
 - ERPNext client: 8 s timeout, GET/PUT retried ≤ 3x on network/429/5xx, POST never retried in-client, circuit breaker opens after 5 consecutive transport/5xx failures for 60 s, `redirect: "error"`.
@@ -681,7 +648,7 @@ Contact webhook: `{"doctype","name","modified","sent_at"}`.
 
 ### §6.8 Tests (`server/test`, vitest integration tests; no mocks of Postgres, GoTrue or Redis)
 
-330 tests in 21 files at the last full run (2026-11-20). `bun run test` prints the current count. Files (main owners in §5.6): `env` (config refusals), `db-context` (role posture, no-context 42501, 60 interleaved transactions, stale `claim.sub`, rollback), `me`, `tokens` (§6.5), `rbac` (404 masking field for field, 401 uniformity, undeclared/bucketless routes refused), `errors` (SQLSTATEs, no DB text, 400/413/415, contract drift), `rate-limit` (windows, daily cap, monitor, Redis outage, trusted `X-Forwarded-For`), `http-surface` (CORS, headers, HSTS, audit, OpenAPI), `webhooks` + `webhook-units` (replay, ignored approvers, 10 parallel → 1 event, signature fuzz, `sent_at`, attribution freeze, split holds), `opportunities` (incl. `/rpc` refusal), `worker` (`fake-frappe.ts`: Contact adoption, lost responses, two workers → one Lead, circuit, standing push, cursor), `ledger`, `invitations` (Mailpit and Resend stand-in, dead letters), `redemptions` (Idempotency-Key, balance-oracle property test, maker-checker), `payouts` (profile/destination, freeze and waiver, KYC, caps, references, tax records, report, e-mail), `payout-dispatch` (`fake-intasend.ts`: never-twice, wallet deferral, name check, settlement, BF105, resolution, webhook, bank list), `member-actions`, `groups`, `consent-signup` (signup trigger fail-closed, `member_consent` own-only, `/v1/password-check`, `weak_password`, breach check fail-open and prefix-only), `phase6-cutover` (each `GATED` RPC refused through real PostgREST, anon reads).
+367 tests in 23 files at the last full run. `bun run test` prints the current count. Files (main owners in §5.6): `env`, `db-context` (role posture, no-context 42501, interleaved transactions), `me`, `tokens` (§6.5), `rbac` (404 masking, 401 uniformity, undeclared routes refused), `errors` (SQLSTATEs, 400/413/415, contract drift), `rate-limit`, `http-surface` (CORS, headers, audit, OpenAPI), `webhooks` + `webhook-units`, `opportunities`, `worker` (`fake-frappe.ts`), `ledger`, `invitations`, `redemptions`, `payouts`, `payout-dispatch` (`fake-intasend.ts`), `member-actions`, `groups` + `group-events` + `group-chat`, `consent-signup`, `phase6-cutover` (each `GATED` RPC refused through real PostgREST).
 
 Conventions (keep them, or the tests turn flaky or pollute the dev DB):
 - **Isolation:** test apps use a frozen limiter clock and a random Redis key prefix per instance.
@@ -696,16 +663,14 @@ Conventions (keep them, or the tests turn flaky or pollute the dev DB):
 
 ### §6.9 Known limitations and deliberate deviations
 
-- No generated Drizzle table types: `drizzle-kit pull` emits non-compiling TypeScript for this schema (`auth.users` references, an `auth` check constraint). Drizzle = transactions + `sql` templates; zod validates payloads.
-- A signed-out token stays valid for at most 15 min (`jwt_expiry = 900`, offline verification).
+- No generated Drizzle types (`drizzle-kit pull` emits non-compiling TypeScript for this schema): Drizzle = transactions + `sql` templates; zod validates payloads.
 - `gateway_audit_log` retention is 12..13 months via monthly partitions. Rows in `gateway_audit_log_default` (only if maintenance stopped for > 3 months) are never dropped automatically; `gateway_audit_maintain()` warns and an operator moves them.
 - Webhook `sent_at` is trusted to second precision in `ERPNEXT_TIME_ZONE`; a wrong zone makes every delivery 401 `stale_delivery` (the `UTC` default is 3 h off for Africa/Nairobi).
-- ERPNext v16 Quotation/Sales Order flows set the Opportunity status through `set_status(update=True)` → `db_set` → `on_change`, which fires webhooks. A custom script using plain `frappe.db.set_value` would skip them; reconciliation still catches Converted deals, intermediate statuses could lag.
+- ERPNext v16 Quotation/Sales Order flows set the Opportunity status via `set_status(update=True)` → `on_change` (webhooks fire). A script using plain `frappe.db.set_value` skips them: reconciliation still catches Converted, intermediate statuses could lag.
 - Tracker status updates are last-write-wins; out-of-order deliveries can briefly show an older status (Converted is terminal).
-- Invitation e-mail is at-least-once: a crash between provider acceptance and `outbox_complete` re-sends on lease expiry (Resend dedupes on the idempotency key for 24 h; Mailpit does not). The `public` bucket is the only brute-force guard on `/v1/join/*`; tokens are 256-bit, so it is a cost guard, not the security boundary.
+- Invitation and group-event e-mails are at-least-once: a crash between provider acceptance and `outbox_complete` re-sends on lease expiry (Resend dedupes on the idempotency key for 24 h; Mailpit does not). The `public` bucket is the only brute-force guard on `/v1/join/*`; tokens are 256-bit, so it is a cost guard, not the security boundary.
 - Idempotency keys live 24 h: a retry after that executes again, still under the balance gate.
-- `decide_group_membership` reads the membership without `FOR UPDATE`, and a rejected request can be re-opened and decided again; concurrent decisions are serialized only by the row update (possible hardening, owner's call).
-- Frontend choices: `POST /v1/invitations` is sent with `send_email: false` (the page sends the e-mail with a separate explicit action through `POST /v1/invitations/:id/email`, which reports `queued`); `useValueEvent` maps a gateway 403/404 to `null`; the mock `activateMember` accepts only `pending` members.
+- Frontend choices: `POST /v1/invitations` is sent with `send_email: false` (the page sends the e-mail with a separate explicit action through `POST /v1/invitations/:id/email`, which reports `queued`); `useValueEvent` maps a gateway 403/404 to `null`.
 
 ## §7 FRONTEND (TANSTACK START)
 
@@ -732,10 +697,10 @@ React 19, Tailwind v4 (CSS-first, `@tailwindcss/vite`), TanStack Router + Start 
   - `Content-Type: application/json` only with a body;
   - returns `payload.data`; non-2xx throws `ApiClientError(message, status, code, retryable)` with the envelope's message or "Request failed (<status>)."; a fetch failure → code `network`, retryable; a 2xx without `data` throws;
   - `seg()` = `encodeURIComponent` for every id in a path; without `VITE_API_URL` it throws a clear configuration error.
-- Gateway routes per hook: `/me` (`use-member`, `route-guards`), `/members` + lifecycle routes + `/sanctions/:id/decision` (`use-members`), `/members/:id/vouches` (`use-network`), `/rewards` (`use-rewards`, `use-value-events` via `loadMyRewardRows`), `/value-events[/:id[/approvals]]`, `/network`, `/dashboard`, `/rules[/:key]`, `/opportunities`, `/invitations[/:id/email]`, `/join/validate|redeem` (`routes/join.tsx`), `/redemptions`, `/admin/redemptions`, `/redemptions/:id/decision`, `/payout-profile`, `/payout-destination`, `/admin/payout-profiles`, `/payout-profiles/:memberId/verification`, `/admin/payouts/tax-report` (`use-payouts`), `/redemptions/:id/dispatch`, `/payout-attempts/:id/resolution`, `/admin/payout-banks` (`use-redemptions`), `/groups`, `/groups/:id/join-requests`, `/admin/group-memberships`, `/group-memberships/:id/decision`. Flag and admin-role routes have no frontend caller yet.
+- Gateway routes per hook: each `use-<domain>.ts` calls its domain's §6.7 routes (`grep -n gatewayRequest src/hooks`); `route-guards` reads `/me`, `routes/join.tsx` `/join/*`. `use-group-chat` polls every 10 s and is the only DELETE caller. Flag and admin-role routes have no frontend caller yet.
 - Paging: hooks page until a short page (`/rewards` limit 500; `/invitations`, `/redemptions`, `/admin/redemptions` limit 200) or until `offset + 200 >= total` (`/admin/group-memberships`); `/value-events` is paged by the admin table (limit ≤ 200).
 - `POST /v1/redemptions`: the hook generates `Idempotency-Key = crypto.randomUUID()` once per mutation call and sends only `{request_amount}`; the payout goes to the destination saved on Settings (`PayoutSettingsCard`, `#payouts`).
-- Payout UI: `RedeemModal` previews the RPC's refusals and gross/tax/net (the RPC stays the authority); `/rewards` shows admins `AdminPayoutQueue` (approve; "Send via IntaSend" with a bank picker when `dispatch_enabled`; mark paid with a transaction code; reject with a reason; while an attempt is live, manual paid/reject are hidden and `PayoutAttemptStatus` shows status, transaction, name check and Resolve; the queue refetches every 10 s while an attempt is queued/sending/sent), `AdminKycQueue` (`#kyc-queue`; verify, reject, withdraw a verification) and `AdminTaxReport` (CSV with RFC 4180 quoting and a `'` prefix that defuses formula cells); Settings shows admins `AdminPayoutControls` (`payout_controls`, `payout_tax`). Members see "reward points"; the DB and API keep `reward_share`.
+- Payout UI: `RedeemModal` previews refusals and gross/tax/net (the RPC decides); admins get `AdminPayoutQueue` (approve, IntaSend send, mark paid, reject; a live attempt shows only status and Resolve; refetch 10 s), `AdminKycQueue`, `AdminTaxReport` (RFC 4180 CSV, formula cells defused with `'`) on `/rewards` and `AdminPayoutControls` on Settings. Members see "reward points"; the DB and API keep `reward_share`.
 - `POST /v1/opportunities` inserts the tracker row itself; `useSubmitOpportunity` inserts no staging row on the gateway path.
 - Own-only reads are own-only for admins too; admin queues have their own hooks (`useAdminRedemptions`, `usePendingGroupMemberships`). `requireAdmin` and the confirm-event guard read `GET /v1/me` (`is_admin`, `member.status`).
 - Admin-gated queries use `enabled: … && isAdmin === true`, never `enabled: isAdmin`: TanStack Query treats `enabled: undefined` as enabled, which fires admin routes for non-admins while `/v1/me` loads.
@@ -745,6 +710,7 @@ React 19, Tailwind v4 (CSS-first, `@tailwindcss/vite`), TanStack Router + Start 
 - File-based routing in `src/routes/`; `routeTree.gen.ts` is generated: never hand-edit. Conventions in `src/routes/README.md` (`$id.tsx` dynamic, `{-$param}.tsx` optional, `_layout.tsx` layout, `__root.tsx` app shell). This is not Next.js: no `app/`, no `src/pages/`.
 - Protected pages call `requireAuth()` / `requireAdmin()` (`lib/route-guards.ts`) in `beforeLoad`. Both are client-side no-ops during SSR (AppShell re-checks after mount). Admin routes redirect non-admins to `/dashboard` and must not leak admin UX.
 - Sign-in and signup: `/auth` sends the magic link with `signInWithOtp({shouldCreateUser:false})`; GoTrue's `otp_disabled` (unknown address) leads to `/signup?email=` (reveals whether an address has an account; accepted for now). `/signup`: password ≥ 12 + `POST /v1/password-check`, `ConsentFields` (required `*`, optional fields), GoTrue `signUp`, then an "awaiting administrator review" card. `/join` adds the invitation notice. `/policies` renders `lib/policies.ts`; the dashboard shows pending members a review card. The mock implements `auth.signUp`, `otp_disabled` and `member_consent`.
+- Groups: `/groups` (my groups with invitations to accept or decline, browse/join per policy, `ConductDialog` before joining, admin New/Edit with the rules via `GroupFormDialog`, the request queue, `ReportedMessagesCard`, the leaderboard) and `/groups/$id` (`routes/groups_.$id.tsx`; the `_` keeps it out of the `/groups` layout): Overview (rules, conduct, join/leave, invite for managers) and, for admins and members, Discussion, Events (`.ics` built in the browser) and Members tabs (`components/groups/`). Tabs guard on missing data, not `isLoading` (a query disabled while `useAuth` resolves reports `isLoading: false`).
 - `__root.tsx` wires `QueryClientProvider`, `MockSupabaseProvider` and the `sonner` `<Toaster/>`. New global providers go there.
 
 ### §7.5 SSR error handling, CSP and security headers
@@ -779,15 +745,13 @@ React 19, Tailwind v4 (CSS-first, `@tailwindcss/vite`), TanStack Router + Start 
 **Mock ledger parity** (mock-mode UI must show what the database would do; the SQL is the authority):
 - `lib/reward-split.ts` `planRewardShares()` ports `create_reward_shares_for_event`: the 70/30 chain with the L2 cap, the co-referrer split, the four holds with the database's verbatim 22023 messages, `accrued` vs `voided` by recipient status, arithmetic in BigInt units of 0.0001. `rewardOverrideIds()` ports `reward_override_ids`. `lib/reward-maturity.ts` ports `reward_payable_at`. `lib/payout-format.ts` ports `normalize_ke_phone` and `payout_destination_hint` (shared by the UI and the mock, so it is not stubbed by `stripMockEngine`) plus the EAT day/month helpers and the KRA PIN / payment reference patterns.
 - `mock-data-engine.ts` payout dispatch: no worker and no IntaSend, so `dispatchPayout` applies the RPC's gates and answers like the sandbox at once (TS100, `name_check: unverified`, unsettled, transaction `MOCK<hex>`); `resolvePayoutAttempt` and the request attempt guard use the SQL's messages.
-- `mock-data-engine.ts`: the dev webhook ingest freezes the tracker's co-referrers; the final confirmation mints through `planRewardShares` and a hold rolls back the final signature; suspend/revoke void unmatured shares; `reactivateMember(id, note, reinstateShares)` refuses the suspending admin and reinstates only voids since the latest suspension; `revokeMember` refuses self and a live admin; `activateMember` accepts pending members only.
+- `mock-data-engine.ts`: the dev webhook ingest freezes the tracker's co-referrers; the final confirmation mints through `planRewardShares` and a hold rolls back the final signature; suspend/revoke void unmatured shares; `reactivateMember(id, note, reinstateShares)` refuses the suspending admin and reinstates only voids since the latest suspension; `revokeMember` refuses self and a live admin; `activateMember` accepts pending members only; groups, events and chat mirror `20261203000000`..`20261206000000` with the SQL's messages (no worker: publish/cancel return the notice count only).
 - Change the SQL → change the port in the same PR.
 
-**Unit tests** (`bun run test`): 88 in 12 files: `api` 16, `csp` 8, `mock-isolation` 9, `mock-lifecycle` 7, `mock-payout-dispatch` 5, `opportunity-status` 2, `payout-format` 19, `policies` 3 (vectors from the SQL functions), `reward-maturity` 5, `reward-split` 10, `schema-parity` 2, `value-event-display` 2.
+**Unit tests** (`bun run test`): 102 in 13 files (`mock-groups` 14; `policies`, `reward-split`, `reward-maturity` and `payout-format` replay the SQL's vectors).
 
 **Playwright e2e (`frontend/e2e`):** against a **built** frontend (the dev server has no CSP). With `E2E_BASE_URL` unset, `playwright.config.ts` starts `node .output/server/index.mjs` on `127.0.0.1:4173` (`E2E_PORT`), which needs a `NITRO_PRESET=node-server` build. Chromium only, 1 worker, service workers blocked, `forbidOnly` in CI. Origins from `e2e/helpers.ts`: `E2E_SUPABASE_URL` (default `http://127.0.0.1:54321`), `E2E_API_URL` (default `http://127.0.0.1:8788`).
-- `security-headers.e2e.ts` (4): HTML carries the CSP and `connect-src` has `<supabase>/auth/v1/`, never the bare origin; static files carry nosniff, CORP, XFO, Permissions-Policy and HSTS; every script carries the nonce, the page hydrates, no CSP violation; an injected inline script does not run.
-- `mock-isolation.e2e.ts` (2): with `localStorage.use_mock_data = "true"`, a live build shows no demo tooling and protected pages redirect to `/auth`; the only foreign requests are `<supabase>/auth/v1/` and `<gateway>/v1/`.
-- `live-gateway.e2e.ts` (2, opt-in `E2E_LIVE=1`): partner and admin1 sign in against the local stack and the built gateway; data only through `/v1`, no 4xx from the gateway, no `/v1/admin/` call for the partner, no CSP violation.
+- `security-headers.e2e.ts` (4): CSP with `<supabase>/auth/v1/` (never the bare origin), headers on static files, nonced scripts and hydration without violations, an injected inline script does not run. `mock-isolation.e2e.ts` (2): `use_mock_data = "true"` changes nothing in a live build; the only foreign requests go to `<supabase>/auth/v1/` and `<gateway>/v1/`. `live-gateway.e2e.ts` (2, `E2E_LIVE=1`): partner and admin1 against the built gateway: data only through `/v1`, no gateway 4xx, no `/v1/admin/` call for the partner, no CSP violation.
 - Expected: 8 of 8 with `E2E_LIVE=1`; without it 6 pass, 2 skip. `bun run typecheck:e2e`: 0 errors.
 
 ### §7.9 Types
@@ -884,7 +848,7 @@ echo "INVITE_SEAL_PRIVATE_KEY=$(openssl pkcs8 -topk8 -nocrypt -in <scratchpad>/i
 shred -u <scratchpad>/invite-seal.pem
 ```
 
-Smokes: invitation (worker with `EMAIL_TRANSPORT=mailpit`; `POST /v1/invitations` → mail in Mailpit via `curl -s 'http://127.0.0.1:54324/api/v1/search?query=to:"<invitee>"'` → job `done`, `sealed_secret` NULL); redemption (profile + destination saved, KYC verified by another admin, which ends the freeze; `POST /v1/redemptions` twice with one `Idempotency-Key` → 201, then 201 + `Idempotent-Replayed: true`; another admin rejects (refund) or approves then marks `paid` (one `payout_tax_record`); > 3 POSTs a minute → 429 in enforce mode); IntaSend (sandbox or the local simulator, `PAYOUT_DISPATCH=intasend` in the process env: `GET /v1/admin/payout-banks` → `dispatch_enabled: true`; dispatch an approved request → `sent` → `succeeded` → settled, or Resolve by an admin other than the requester).
+Smokes (`server/.env` sourced, gateway on 8788): invitation (worker `EMAIL_TRANSPORT=mailpit` → Mailpit `/api/v1/search?query=to:"<invitee>"` → job `done`, `sealed_secret` NULL); redemption (KYC by another admin; one `Idempotency-Key` twice → 201, then 201 + `Idempotent-Replayed: true`; another admin approves and pays; > 3 POSTs a minute → 429); IntaSend (`PAYOUT_DISPATCH=intasend`: banks list, dispatch → `sent` → `succeeded` → settled, or Resolve); groups (conduct join, lead appointed, event published with waitlist and promotion, chat report/pin/DELETE, archive → post 422, the publish notice in Mailpit without the meeting link).
 
 Auth config changes need `bunx supabase stop && bunx supabase start`.
 
@@ -944,7 +908,7 @@ Balance §5.4, contract §5.3 ("Payout …"), routes §6.7. Flow: legal name + K
 
 ## §14 SANCTIONS, APPEALS, DECAY
 
-- Decay flags (rule `score_decay`: `decay_days_risk` = 60, `decay_days_dormant` = 120) only flag for review; never auto-suspend.
+- Rule `score_decay` = `{decay_percent, period_days, vouch_grace_days}` is stored but applied by nothing. Any future use only flags for review; never auto-suspend.
 - Flow: a member is flagged (`flag_member`, opens a sanction) → an admin other than the raiser decides it (`decide_sanction`) → suspension by an admin with a written reason (`suspend_member`; the raiser of the open sanction cannot suspend) → unmatured shares voided, matured shares kept, shares minted while suspended are voided → reactivation by an admin other than the suspender (`reactivate_member`), optionally reinstating the voids since the latest suspension.
 - `backing` edges are not ended on suspension; the downline keeps its backer, and the suspended member earns nothing while suspended.
 
@@ -959,11 +923,11 @@ Controls (do not weaken):
 - rejoining: append-only `joining_edge` (records who invited whom); there is no automated KYC alert on new accounts.
 
 Webhook and CRM contract:
-- HMAC-SHA256 `X-Frappe-Webhook-Signature` over the raw body bytes, verified (constant time) before JSON parsing; `sent_at` within ±300 s in `ERPNEXT_TIME_ZONE`; Redis `SET NX` replay key on `sha256(raw body)` for 24 h, set only after the signature passes and cleared if processing fails; replay → 200 `duplicate`. The database (`value_event_erpnext_deal_id_key`) is the idempotency authority; the replay cache fails open. Restricted CORS, size and rate limits.
+- Signature over the raw bytes before parsing, the `sent_at` window and the replay cache exactly as in §6.7; the database (`value_event_erpnext_deal_id_key`) is the idempotency authority, the replay cache fails open.
 - Strict `erpnext_contact_id` actor match. Never fuzzy email matching and never `ALTER TABLE … DISABLE TRIGGER` inside an RPC (a past P0).
 - Inbound payloads never set approver slots or any identity, approval or attribution field; the receiver ignores and logs them.
-- The `erpnext_contact_id` mapping is unique per member (`member_erpnext_contact_id_key`) and written only by `sync_member_crm_metadata` (worker-only, write-once) or an owner-approved admin data fix.
-- CRM provisioning creates new Frappe Lead/Contact records tagged `custom_cygnite_member_id = <member uuid>` and links only records found by that exact key. It never links an existing Contact found by email or name; CRM staff merge duplicates in ERPNext. Leads carry name + `custom_cygnite_member_id` only (ERPNext Lead e-mails are unique site-wide); the e-mail goes on the Contact.
+- The `erpnext_contact_id` mapping is unique per member and written only by `sync_member_crm_metadata` (worker, write-once, §5.3) or an owner-approved data fix.
+- CRM provisioning (§6.7a) links only Frappe records tagged with the member's `custom_cygnite_member_id`, never an existing Contact found by e-mail or name (CRM staff merge duplicates); Leads carry no e-mail.
 
 ---
 

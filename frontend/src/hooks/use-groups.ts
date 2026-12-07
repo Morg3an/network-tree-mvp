@@ -1,19 +1,22 @@
 // frontend/src/hooks/use-groups.ts
 //
-// Practice groups (AGENTS.md §6.7): the group catalogue and the
-// caller's own memberships. All writes ride the request_to_join_group /
-// decide_group_membership SECURITY DEFINER RPCs — members never write a row
-// directly, per the fail-closed RLS setup.
+// Groups (AGENTS.md §5.3 "Groups", §6.7): the catalogue, one group, the
+// caller's own memberships, the roster, invitations, leads and the admin
+// queue. Every write rides a SECURITY DEFINER RPC (request_to_join_group,
+// leave_group, decide_group_membership, invite_to_group, set_group_lead,
+// create_group, update_group); members never write a row directly. Events:
+// use-group-events.ts; chat: use-group-chat.ts. Groups never touch the
+// ledger: joining earns no reward points.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
-import { gatewayEnabled, gatewayRequest, seg } from "@/lib/api";
+import { ApiClientError, gatewayEnabled, gatewayRequest, seg } from "@/lib/api";
 import { useAuth } from "@/hooks/use-auth";
-import { useIsAdmin } from "@/hooks/use-member";
+import { useCurrentMember, useIsAdmin } from "@/hooks/use-member";
 
-/** Runtime contract of a public.group row. */
+/** Runtime contract of a public.group row (+ the gateway's member_count). */
 export const groupSchema = z.object({
   id: z.string().uuid(),
   name: z.string().min(1),
@@ -21,93 +24,128 @@ export const groupSchema = z.object({
   admin_only: z.boolean(),
   min_standing_score: z.number().nonnegative().nullable(),
   created_at: z.string(),
+  archived_at: z.string().nullable(),
+  join_policy: z.enum(["open", "request", "invite"]),
+  capacity: z.number().int().nullable(),
+  visibility: z.enum(["listed", "unlisted"]),
+  posting_policy: z.enum(["members", "leads"]),
+  conduct_text: z.string().nullable(),
+  conduct_version: z.number().int(),
+  /** Active members (gateway only; the mock has no count). */
+  member_count: z.number().int().optional(),
 });
 
 export type Group = z.infer<typeof groupSchema>;
 
-export type MembershipStatus = "pending" | "active" | "rejected";
+export const membershipStatusSchema = z.enum([
+  "pending",
+  "invited",
+  "active",
+  "rejected",
+  "left",
+  "removed",
+]);
+export type MembershipStatus = z.infer<typeof membershipStatusSchema>;
 
 /** Runtime contract of a public.group_membership row. */
 export const groupMembershipSchema = z.object({
   id: z.string().uuid(),
   group_id: z.string().uuid(),
   member_id: z.string().uuid(),
-  status: z.enum(["pending", "active", "rejected"]),
+  status: membershipStatusSchema,
   created_at: z.string(),
   decided_at: z.string().nullable(),
   decided_by: z.string().uuid().nullable(),
   decided_reason: z.string().nullable(),
+  role: z.enum(["member", "lead"]),
+  conduct_version_accepted: z.number().int().nullable(),
+  invited_by: z.string().uuid().nullable(),
 });
 
 export type GroupMembershipRow = z.infer<typeof groupMembershipSchema>;
 
-/**
- * The group catalogue. RLS returns the full catalogue to every authenticated
- * member (positive-only visibility applies — access is enforced in the join
- * RPC, not by hiding rows).
- */
-export function useGroups() {
-  const { user } = useAuth();
+const catalogueSchema = z.object({
+  groups: z.array(groupSchema),
+  memberships: z.array(groupMembershipSchema),
+});
+export type GroupCatalogue = z.infer<typeof catalogueSchema>;
 
-  return useQuery<Group[]>({
-    queryKey: ["groups", user?.id],
-    enabled: !!user,
-    queryFn: async () => {
-      let data: unknown;
-      if (gatewayEnabled()) {
-        data = (await gatewayRequest<{ groups: unknown }>("/groups")).groups;
-      } else {
-        const result = await supabase
-          .from("group")
-          .select("*")
-          .order("created_at", { ascending: true });
-        if (result.error) {
-          throw new Error(`Failed to load groups: ${result.error.message}`);
-        }
-        data = result.data;
-      }
-      const parsed = z.array(groupSchema).safeParse(data ?? []);
-      if (!parsed.success) {
-        throw new Error("Unexpected groups payload. Please try again.");
-      }
-      return parsed.data;
-    },
-    staleTime: 1000 * 30,
-  });
+function invalidateGroups(qc: ReturnType<typeof useQueryClient>) {
+  qc.invalidateQueries({ queryKey: ["groups"] });
+  qc.invalidateQueries({ queryKey: ["group"] });
+  qc.invalidateQueries({ queryKey: ["group-roster"] });
+  qc.invalidateQueries({ queryKey: ["group-messages"] });
+  qc.invalidateQueries({ queryKey: ["pending-group-memberships"] });
+}
+
+async function rpcOrThrow(
+  fn: string,
+  args: Record<string, unknown>,
+  fallback: string,
+): Promise<unknown> {
+  const result = await supabase.rpc(fn as never, args as never);
+  if (result.error) throw new Error(result.error.message || fallback);
+  return result.data;
 }
 
 /**
- * The caller's own memberships (RLS-filtered server-side). On PostgREST
- * admins also get everyone's rows through their policy; GET /v1/groups
- * returns only the caller's own (admins too), so lookups joined locally by
- * member_id stay correct either way.
+ * The catalogue plus the caller's own memberships (admins too). Archived and
+ * unlisted groups are listed only for admins and for members with a
+ * membership row (the gateway filters; the mock branch applies the same rule).
  */
-export function useMyGroupMemberships() {
+export function useGroupCatalogue() {
   const { user } = useAuth();
+  const { data: member } = useCurrentMember();
+  const { data: isAdmin } = useIsAdmin();
+  const gateway = gatewayEnabled();
 
-  return useQuery<GroupMembershipRow[]>({
-    queryKey: ["group-memberships", user?.id],
-    enabled: !!user,
+  return useQuery<GroupCatalogue>({
+    queryKey: ["groups", user?.id, gateway ? null : (member?.id ?? null)],
+    enabled: !!user && (gateway || !!member),
     queryFn: async () => {
       let data: unknown;
-      if (gatewayEnabled()) {
-        data = (await gatewayRequest<{ memberships: unknown }>("/groups"))
-          .memberships;
+      if (gateway) {
+        data = await gatewayRequest<unknown>("/groups");
       } else {
-        const result = await supabase
-          .from("group_membership")
-          .select("*")
-          .order("created_at", { ascending: true });
-        if (result.error) {
-          throw new Error(
-            `Failed to load group memberships: ${result.error.message}`,
-          );
+        const [groups, memberships] = await Promise.all([
+          supabase
+            .from("group")
+            .select("*")
+            .order("created_at", { ascending: true }),
+          supabase
+            .from("group_membership")
+            .select("*")
+            .order("created_at", { ascending: true }),
+        ]);
+        if (groups.error || memberships.error) {
+          throw new Error("Failed to load groups. Please try again.");
         }
-        data = result.data;
+        const own = (
+          (memberships.data ?? []) as Array<{
+            member_id: string;
+            group_id: string;
+          }>
+        ).filter((m) => m.member_id === member?.id);
+        const ownGroups = new Set(own.map((m) => m.group_id));
+        data = {
+          groups: (
+            (groups.data ?? []) as Array<{
+              id: string;
+              archived_at: string | null;
+              visibility: string;
+            }>
+          ).filter(
+            (g) =>
+              (!g.archived_at && g.visibility === "listed") ||
+              isAdmin === true ||
+              ownGroups.has(g.id),
+          ),
+          memberships: own,
+        };
       }
-      const parsed = z.array(groupMembershipSchema).safeParse(data ?? []);
+      const parsed = catalogueSchema.safeParse(data);
       if (!parsed.success) {
-        throw new Error("Unexpected memberships payload. Please try again.");
+        throw new Error("Unexpected groups payload. Please try again.");
       }
       return parsed.data;
     },
@@ -118,58 +156,280 @@ export function useMyGroupMemberships() {
 const joinRpcSchema = z.object({
   success: z.literal(true),
   status: z.enum(["pending", "active"]),
+  already_member: z.boolean().optional(),
+  already_requested: z.boolean().optional(),
+  accepted_invitation: z.boolean().optional(),
+  conduct_version_accepted: z.number().int().optional(),
 });
 
 /**
- * "Request to Join" (Phase 1b): the eligibility checks (active status,
- * net-positive standing, group bar) run inside request_to_join_group().
+ * Join, request to join, accept an invitation, or accept a changed code of
+ * conduct (pass the version the member read). Eligibility, join policy and
+ * capacity run inside request_to_join_group().
  */
 export function useRequestToJoinGroup() {
   const qc = useQueryClient();
 
-  return useMutation<z.infer<typeof joinRpcSchema>, Error, { groupId: string }>(
-    {
-      mutationFn: async ({ groupId }) => {
-        let data: unknown;
-        if (gatewayEnabled()) {
-          data = await gatewayRequest(`/groups/${seg(groupId)}/join-requests`, {
+  return useMutation<
+    z.infer<typeof joinRpcSchema>,
+    Error,
+    { groupId: string; conductVersion?: number | null }
+  >({
+    mutationFn: async ({ groupId, conductVersion }) => {
+      const version = conductVersion ?? null;
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/groups/${seg(groupId)}/join-requests`, {
             method: "POST",
-          });
-        } else {
-          const result = await supabase.rpc("request_to_join_group", {
-            p_group_id: groupId,
-          });
-          if (result.error) {
-            throw new Error(
-              result.error.message || "Failed to submit the join request.",
-            );
-          }
-          data = result.data;
-        }
-        const parsed = joinRpcSchema.safeParse(data);
-        if (!parsed.success) {
-          throw new Error(
-            "Unexpected join response. Contact an administrator.",
+            body: version == null ? {} : { conduct_version: version },
+          })
+        : await rpcOrThrow(
+            "request_to_join_group",
+            { p_group_id: groupId, p_conduct_version: version },
+            "Failed to submit the join request.",
           );
-        }
-        return parsed.data;
-      },
-      onSuccess: (result) => {
-        toast.success(
-          result.status === "active"
-            ? "Already a member of this group."
-            : "Join request submitted — an administrator will review it.",
-        );
-        qc.invalidateQueries({ queryKey: ["group-memberships"] });
-        qc.invalidateQueries({ queryKey: ["pending-group-memberships"] });
-      },
-      onError: (err: Error) => {
-        toast.error("Join request failed", {
-          description: err.message || "Could not join this group.",
-        });
-      },
+      const parsed = joinRpcSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected join response. Contact an administrator.");
+      }
+      return parsed.data;
     },
-  );
+    onSuccess: (result) => {
+      toast.success(
+        result.accepted_invitation
+          ? "Invitation accepted. Welcome to the group."
+          : result.already_member
+            ? result.conduct_version_accepted != null
+              ? "Code of conduct accepted."
+              : "You are already a member of this group."
+            : result.status === "active"
+              ? "You joined the group."
+              : result.already_requested
+                ? "Your request is already waiting for review."
+                : "Join request sent. A group lead or an administrator will review it.",
+      );
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error("Join request failed", {
+        description: err.message || "Could not join this group.",
+      });
+    },
+  });
+}
+
+const leaveRpcSchema = z.object({
+  success: z.literal(true),
+  group_id: z.string().uuid(),
+  status: z.literal("left"),
+  previous_status: z.enum(["pending", "invited", "active"]),
+});
+
+/** Withdraw a pending request or leave a group. */
+export function useLeaveGroup() {
+  const qc = useQueryClient();
+
+  return useMutation<
+    z.infer<typeof leaveRpcSchema>,
+    Error,
+    { groupId: string }
+  >({
+    mutationFn: async ({ groupId }) => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/groups/${seg(groupId)}/leave`, {
+            method: "POST",
+          })
+        : await rpcOrThrow(
+            "leave_group",
+            { p_group_id: groupId },
+            "Could not leave the group.",
+          );
+      const parsed = leaveRpcSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected response. Please try again.");
+      }
+      return parsed.data;
+    },
+    onSuccess: (result) => {
+      toast.success(
+        result.previous_status === "pending"
+          ? "Join request withdrawn."
+          : result.previous_status === "invited"
+            ? "Invitation declined."
+            : "You left the group.",
+      );
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || "Could not leave the group.");
+    },
+  });
+}
+
+const rosterSchema = z.object({
+  group_id: z.string().uuid(),
+  is_lead: z.boolean(),
+  /** Admin or lead of this group. */
+  can_manage: z.boolean(),
+  members: z.array(
+    z.object({
+      member_id: z.string().uuid(),
+      full_name: z.string().nullable(),
+      joined_at: z.string(),
+      role: z.enum(["member", "lead"]),
+      is_self: z.boolean(),
+      membership_id: z.string().uuid().optional(),
+    }),
+  ),
+  pending: z.array(
+    z.object({
+      membership_id: z.string().uuid(),
+      member_id: z.string().uuid(),
+      full_name: z.string().nullable(),
+      requested_at: z.string(),
+      is_self: z.boolean(),
+    }),
+  ),
+  invited: z.array(
+    z.object({
+      membership_id: z.string().uuid(),
+      member_id: z.string().uuid(),
+      full_name: z.string().nullable(),
+      invited_at: z.string(),
+    }),
+  ),
+});
+export type GroupRoster = z.infer<typeof rosterSchema>;
+
+/**
+ * Active members of one group. Readable by admins and by the group's own
+ * active members; `enabled` must say whether the caller is one of them, or
+ * the request ends in a 403.
+ */
+export function useGroupRoster(groupId: string, enabled: boolean) {
+  const { user } = useAuth();
+
+  return useQuery<GroupRoster>({
+    queryKey: ["group-roster", groupId, user?.id],
+    enabled: !!user && enabled,
+    queryFn: async () => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/groups/${seg(groupId)}/members`)
+        : await rpcOrThrow(
+            "get_group_roster",
+            { p_group_id: groupId },
+            "Could not load the group's members.",
+          );
+      const parsed = rosterSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected roster payload. Please try again.");
+      }
+      return parsed.data;
+    },
+    staleTime: 1000 * 15,
+  });
+}
+
+export interface GroupInput {
+  name: string;
+  description: string | null;
+  admin_only: boolean;
+  min_standing_score: number | null;
+  join_policy: "open" | "request" | "invite";
+  capacity: number | null;
+  visibility: "listed" | "unlisted";
+  posting_policy: "members" | "leads";
+  conduct_text: string | null;
+}
+
+/** GroupInput → the RPC's named arguments (mock branch). */
+function groupRpcArgs(input: GroupInput) {
+  return {
+    p_name: input.name,
+    p_description: input.description,
+    p_admin_only: input.admin_only,
+    p_min_standing_score: input.min_standing_score,
+    p_join_policy: input.join_policy,
+    p_capacity: input.capacity,
+    p_visibility: input.visibility,
+    p_posting_policy: input.posting_policy,
+    p_conduct_text: input.conduct_text,
+  };
+}
+
+const groupWriteSchema = z.object({
+  success: z.literal(true),
+  group_id: z.string().uuid(),
+});
+
+/** Admin: create a group. */
+export function useCreateGroup() {
+  const qc = useQueryClient();
+
+  return useMutation<z.infer<typeof groupWriteSchema>, Error, GroupInput>({
+    mutationFn: async (input) => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest("/groups", { method: "POST", body: input })
+        : await rpcOrThrow(
+            "create_group",
+            groupRpcArgs(input),
+            "Could not create the group.",
+          );
+      const parsed = groupWriteSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected response. Please try again.");
+      }
+      return parsed.data;
+    },
+    onSuccess: () => {
+      toast.success("Group created.");
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error("Could not create the group", {
+        description: err.message,
+      });
+    },
+  });
+}
+
+/** Admin: replace a group's settings (whole value, incl. archived). */
+export function useUpdateGroup() {
+  const qc = useQueryClient();
+
+  return useMutation<
+    z.infer<typeof groupWriteSchema>,
+    Error,
+    GroupInput & { groupId: string; archived: boolean }
+  >({
+    mutationFn: async ({ groupId, ...value }) => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/groups/${seg(groupId)}`, {
+            method: "PUT",
+            body: value,
+          })
+        : await rpcOrThrow(
+            "update_group",
+            {
+              p_group_id: groupId,
+              ...groupRpcArgs(value),
+              p_archived: value.archived,
+            },
+            "Could not save the group.",
+          );
+      const parsed = groupWriteSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected response. Please try again.");
+      }
+      return parsed.data;
+    },
+    onSuccess: () => {
+      toast.success("Group saved.");
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error("Could not save the group", { description: err.message });
+    },
+  });
 }
 
 /** Admin view row: a pending join request plus requester + group context. */
@@ -188,11 +448,7 @@ export type PendingGroupMembershipRow = z.infer<
   typeof pendingMembershipRowSchema
 >;
 
-/**
- * Admin queue of pending join requests. The embedding select joins the group
- * catalogue (readable to all) and member names (readable to admins via RLS);
- * the RPC authorization for deciding lives in decide_group_membership.
- */
+/** Admin queue of pending join requests, oldest first. */
 export function usePendingGroupMemberships() {
   const { user } = useAuth();
   const { data: isAdmin } = useIsAdmin();
@@ -253,20 +509,20 @@ export function usePendingGroupMemberships() {
       }
 
       const rows = (data ?? []).map((row: Record<string, unknown>) => {
-        const group = row.group as { name?: string } | null;
-        const member = row.member as {
+        const group = row["group"] as { name?: string } | null;
+        const member = row["member"] as {
           full_name?: string;
           email?: string;
         } | null;
         return {
-          id: String(row.id),
-          group_id: String(row.group_id),
+          id: String(row["id"]),
+          group_id: String(row["group_id"]),
           group_name: group?.name ?? null,
-          member_id: String(row.member_id),
+          member_id: String(row["member_id"]),
           requester_name: member?.full_name ?? null,
           requester_email: member?.email ?? null,
           status: "pending" as const,
-          created_at: String(row.created_at),
+          created_at: String(row["created_at"]),
         };
       });
 
@@ -283,42 +539,44 @@ export function usePendingGroupMemberships() {
 const decideRpcSchema = z.object({
   success: z.literal(true),
   membership_id: z.string().uuid(),
-  status: z.enum(["active", "rejected"]),
+  status: z.enum(["active", "rejected", "removed"]),
 });
 
-/** Admin mutation for approving / rejecting a pending join request. */
+/**
+ * Approve or reject a pending request (admins and the group's leads), or
+ * remove an active member (admins).
+ */
 export function useDecideGroupMembership() {
   const qc = useQueryClient();
 
   return useMutation<
     z.infer<typeof decideRpcSchema>,
     Error,
-    { membershipId: string; action: "approve" | "reject"; reason?: string }
+    {
+      membershipId: string;
+      action: "approve" | "reject" | "remove";
+      reason?: string;
+    }
   >({
     mutationFn: async ({ membershipId, action, reason }) => {
-      let data: unknown;
-      if (gatewayEnabled()) {
-        const trimmed = reason?.trim();
-        data = await gatewayRequest(
-          `/group-memberships/${seg(membershipId)}/decision`,
-          {
-            method: "POST",
-            body: trimmed ? { action, reason: trimmed } : { action },
-          },
-        );
-      } else {
-        const result = await supabase.rpc("decide_group_membership", {
-          p_membership_id: membershipId,
-          p_action: action,
-          p_reason: reason ?? null,
-        });
-        if (result.error) {
-          throw new Error(
-            result.error.message || "Failed to update the membership.",
+      const trimmed = reason?.trim() || undefined;
+      const data = gatewayEnabled()
+        ? await gatewayRequest(
+            `/group-memberships/${seg(membershipId)}/decision`,
+            {
+              method: "POST",
+              body: trimmed ? { action, reason: trimmed } : { action },
+            },
+          )
+        : await rpcOrThrow(
+            "decide_group_membership",
+            {
+              p_membership_id: membershipId,
+              p_action: action,
+              p_reason: trimmed ?? null,
+            },
+            "Failed to update the membership.",
           );
-        }
-        data = result.data;
-      }
       const parsed = decideRpcSchema.safeParse(data);
       if (!parsed.success) {
         throw new Error(
@@ -331,13 +589,171 @@ export function useDecideGroupMembership() {
       toast.success(
         result.status === "active"
           ? "Join request approved."
-          : "Join request rejected.",
+          : result.status === "rejected"
+            ? "Join request rejected."
+            : "Member removed from the group.",
       );
-      qc.invalidateQueries({ queryKey: ["group-memberships"] });
-      qc.invalidateQueries({ queryKey: ["pending-group-memberships"] });
+      invalidateGroups(qc);
     },
     onError: (err: Error) => {
       toast.error(err.message || "Could not update the membership.");
+    },
+  });
+}
+
+const groupDetailSchema = z.object({
+  group: groupSchema,
+  membership: groupMembershipSchema.nullable(),
+});
+export type GroupDetail = z.infer<typeof groupDetailSchema>;
+
+/**
+ * One group by id (also unlisted groups, by link) and the caller's own row.
+ * `null` when the group does not exist or is archived and the caller has no
+ * row (the gateway answers 404).
+ */
+export function useGroup(groupId: string) {
+  const { user } = useAuth();
+  const { data: member } = useCurrentMember();
+  const { data: isAdmin } = useIsAdmin();
+  const gateway = gatewayEnabled();
+
+  return useQuery<GroupDetail | null>({
+    queryKey: [
+      "group",
+      groupId,
+      user?.id,
+      gateway ? null : (member?.id ?? null),
+    ],
+    enabled: !!user && (gateway || !!member),
+    queryFn: async () => {
+      let data: unknown;
+      if (gateway) {
+        try {
+          data = await gatewayRequest(`/groups/${seg(groupId)}`);
+        } catch (err) {
+          if (err instanceof ApiClientError && err.status === 404) return null;
+          throw err;
+        }
+      } else {
+        const [groups, memberships] = await Promise.all([
+          supabase.from("group").select("*").eq("id", groupId),
+          supabase.from("group_membership").select("*").eq("group_id", groupId),
+        ]);
+        if (groups.error || memberships.error) {
+          throw new Error("Failed to load the group. Please try again.");
+        }
+        const group = (
+          (groups.data ?? []) as Array<{ archived_at: string | null }>
+        )[0];
+        const own =
+          ((memberships.data ?? []) as Array<{ member_id: string }>).find(
+            (m) => m.member_id === member?.id,
+          ) ?? null;
+        if (!group || (group.archived_at && isAdmin !== true && !own))
+          return null;
+        data = { group, membership: own };
+      }
+      const parsed = groupDetailSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected group payload. Please try again.");
+      }
+      return parsed.data;
+    },
+    staleTime: 1000 * 15,
+  });
+}
+
+const inviteSchema = z.object({
+  success: z.literal(true),
+  membership_id: z.string().uuid(),
+  status: z.enum(["invited", "active"]),
+  already_member: z.boolean().optional(),
+  already_invited: z.boolean().optional(),
+});
+
+/** Admins and the group's leads: invite an active member by e-mail. */
+export function useInviteToGroup() {
+  const qc = useQueryClient();
+
+  return useMutation<
+    z.infer<typeof inviteSchema>,
+    Error,
+    { groupId: string; email: string }
+  >({
+    mutationFn: async ({ groupId, email }) => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/groups/${seg(groupId)}/invitations`, {
+            method: "POST",
+            body: { email: email.trim() },
+          })
+        : await rpcOrThrow(
+            "invite_to_group",
+            { p_group_id: groupId, p_email: email.trim() },
+            "Could not send the invitation.",
+          );
+      const parsed = inviteSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected response. Please try again.");
+      }
+      return parsed.data;
+    },
+    onSuccess: (result) => {
+      toast.success(
+        result.already_member
+          ? "That member is already in the group."
+          : result.already_invited
+            ? "That member already has an invitation."
+            : "Invitation sent. The member accepts it on the Groups page.",
+      );
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error("Could not invite", { description: err.message });
+    },
+  });
+}
+
+const roleSchema = z.object({
+  success: z.literal(true),
+  membership_id: z.string().uuid(),
+  role: z.enum(["member", "lead"]),
+});
+
+/** Admin: appoint a group lead or stand one down. */
+export function useSetGroupRole() {
+  const qc = useQueryClient();
+
+  return useMutation<
+    z.infer<typeof roleSchema>,
+    Error,
+    { membershipId: string; role: "member" | "lead" }
+  >({
+    mutationFn: async ({ membershipId, role }) => {
+      const data = gatewayEnabled()
+        ? await gatewayRequest(`/group-memberships/${seg(membershipId)}/role`, {
+            method: "POST",
+            body: { role },
+          })
+        : await rpcOrThrow(
+            "set_group_lead",
+            { p_membership_id: membershipId, p_lead: role === "lead" },
+            "Could not change the role.",
+          );
+      const parsed = roleSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error("Unexpected response. Please try again.");
+      }
+      return parsed.data;
+    },
+    onSuccess: (result) => {
+      toast.success(
+        result.role === "lead" ? "Lead appointed." : "Lead stood down.",
+      );
+      invalidateGroups(qc);
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || "Could not change the role.");
     },
   });
 }
